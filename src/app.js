@@ -1,5 +1,6 @@
 import { BrowserInputAdapter } from "./adapters/browser-input.js";
 import { AudioStore } from "./adapters/audio-store.js";
+import { desktopAwareFetch } from "./adapters/desktop-fetch.js";
 import { LocalStore } from "./adapters/local-store.js";
 import { OllamaClient, normalizeOllamaEndpoint } from "./adapters/ollama-client.js";
 import { TodoistClient } from "./adapters/todoist-client.js";
@@ -19,8 +20,8 @@ const $ = (selector, scope = document) => scope.querySelector(selector);
 const $$ = (selector, scope = document) => [...scope.querySelectorAll(selector)];
 const store = new LocalStore();
 const audioStore = new AudioStore();
-const ollamaClient = new OllamaClient();
-const todoistClient = new TodoistClient();
+const ollamaClient = new OllamaClient({ fetcher: desktopAwareFetch });
+const todoistClient = new TodoistClient({ fetcher: desktopAwareFetch });
 const registry = new PluginRegistry();
 const features = new FeatureWindow();
 const estimator = new AlertnessEstimator({ baseline: store.loadBaseline() });

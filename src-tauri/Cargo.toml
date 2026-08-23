@@ -1,0 +1,20 @@
+[package]
+name = "wakecue"
+version = "0.1.0-alpha.3"
+description = "A local-first alertness companion for focused computer work."
+authors = ["WakeCue contributors"]
+license = "Apache-2.0"
+edition = "2021"
+rust-version = "1.77.2"
+
+[lib]
+name = "wakecue_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+tauri = { version = "2", features = [] }

@@ -2,7 +2,7 @@
 
 ## 边界
 
-Alpha 把产品核心与桌面运行时分开：界面和策略可在浏览器中验证，输入采样、音频、模型与存储通过适配器接入。后续增加 Tauri 时不重写检测和提醒逻辑。
+Alpha 把产品核心与桌面运行时分开：界面和策略可在浏览器中验证，输入采样、音频、模型与存储通过适配器接入。Tauri 桌面壳复用同一套界面、检测和提醒逻辑。
 
 ```text
 InputAdapter ──> FeatureWindow ──> AlertnessEstimator
@@ -59,4 +59,6 @@ TaskConnector ──> TaskStore ────────────┤
 
 ## 桌面接入点
 
-Windows 桌面阶段新增 `input-adapter`，通过 Raw Input 产生与浏览器适配器相同的事件结构；设置、策略和 UI 保持不变。系统托盘、自启动、音频输出设备与密钥保险库由桌面运行时提供。
+`src-tauri/` 提供 Windows WebView2 窗口、安装包配置和受限 HTTP 命令。前端的 `desktop-fetch` 适配器在 Tauri 中调用 Rust 网络桥，在浏览器中继续使用标准 Fetch。
+
+桌面 Alpha 仍使用窗口内 `input-adapter`。下一阶段通过 Raw Input 产生与浏览器适配器相同的聚合安全事件结构；设置、策略和 UI 保持不变。系统托盘、自启动、音频输出设备与密钥保险库由桌面运行时逐步提供。

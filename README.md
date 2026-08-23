@@ -42,12 +42,32 @@ npm run check
 
 该命令依次检查源文件约束、运行核心测试并生成 `dist/` 静态构建。
 
+## Windows 桌面版
+
+桌面壳使用 Tauri 2 和系统 WebView2。Windows 构建需要 Rust MSVC 工具链、Microsoft C++ Build Tools 和 WebView2 Runtime。
+
+```powershell
+# 启动桌面开发版
+npm run desktop:dev
+
+# 生成 Release 主程序与 NSIS 安装程序
+npm run desktop:build
+```
+
+构建产物位于：
+
+- `src-tauri/target/release/wakecue.exe`
+- `src-tauri/target/release/bundle/nsis/WakeCue_<version>_x64-setup.exe`
+
+桌面 WebView 通过 Rust 网络桥访问本机 Ollama 和 Todoist。桥接白名单只允许 Ollama 的模型列表、对话接口和 Todoist API v1，不提供任意网络代理。桌面 Alpha 仍使用窗口内键鼠采样；跨应用 Raw Input 采样属于下一阶段。
+
 ## 隐私边界
 
 - 不保存按键字符、扫描码序列、剪贴板、屏幕、窗口标题、摄像头画面或绝对鼠标轨迹。
 - 浏览器 Alpha 只监听醒点页面获得焦点时的事件类型、时间与相对鼠标位移。
 - 原始事件只进入内存窗口；持久化内容仅包括设置、任务和最多 120 个聚合基线窗口。
 - 模型不是提醒关键路径；本地模型连接失败或输出不合格时自动使用任务模板。
+- 桌面网络桥只允许产品已声明的 Ollama 与 Todoist 接口。
 - 设置、项目待办与个人节奏基线保存在 LocalStorage，点名录音保存在 IndexedDB；用户可导出完整本地备份。
 - 视觉实验只在用户点击后运行 30 秒，以每秒 3 次提取人脸存在和左右眼闭合系数；它不参与正式提醒判断。
 

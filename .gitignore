@@ -6,3 +6,5 @@ Thumbs.db
 .wakecue/
 .idea/
 .vscode/
+src-tauri/target/
+src-tauri/gen/
