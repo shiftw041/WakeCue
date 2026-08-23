@@ -37,5 +37,8 @@ export const defaultSettings = Object.freeze({
   sedentaryIntervalMinutes: 60,
   waterReminderEnabled: false,
   waterIntervalMinutes: 45,
-  role: "清醒教练"
+  role: "清醒教练",
+  promptProvider: "template",
+  ollamaEndpoint: "http://127.0.0.1:11434",
+  ollamaModel: "qwen3.5:0.8b"
 });

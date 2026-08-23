@@ -7,7 +7,7 @@ Alpha 把产品核心与桌面运行时分开：界面和策略可在浏览器�
 ```text
 InputAdapter ──> FeatureWindow ──> AlertnessEstimator
                                         │
-ContextAdapter ─────────────────────────┤
+TaskConnector ──> TaskStore ────────────┤
                                         ▼
                                InterventionPolicy
                                         │
@@ -21,10 +21,18 @@ ContextAdapter ─────────────────────�
 ## 模块职责
 
 - `src/core/`：事件契约、特征聚合、风险估计和提醒状态机，不访问 DOM。
-- `src/adapters/`：浏览器前台输入、LocalStorage 聚合基线、IndexedDB 点名录音和后续系统能力。
+- `src/adapters/`：浏览器前台输入、LocalStorage 聚合基线、IndexedDB 点名录音、Ollama 与 Todoist 等外部边界。
 - `src/plugins/`：模型、语音、任务来源等扩展注册表。
 - `src/index.html`、`src/styles.css` 与 `src/app.js`：产品页面和提醒交互。
 - `tests/`：检测、策略、隐私与持久化行为。
+
+## 本地模型边界
+
+`OllamaClient` 只接受回环地址，使用 `/api/tags` 检测模型，通过 `/api/chat` 请求带 JSON Schema 的短提示。生成结果必须包含点名提示与疑问句；陈述句、照抄任务或重复内容会触发基于当前任务的确定性问题。模型调用不阻塞轻提醒首次显示。
+
+## 任务连接器边界
+
+`task-connector` 文档使用 `schemaVersion: 1`。导入流程先规范化项目名称，再按来源 ID 更新、按项目与标题去重。Todoist 适配器只负责把 API v1 分页结果映射到该文档；产品层负责预览、确认和写入本地任务仓。凭据不进入连接文档、设置或备份。
 
 ## 插件契约
 

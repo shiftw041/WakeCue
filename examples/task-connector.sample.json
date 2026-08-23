@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 1,
+  "product": "WakeCue",
+  "kind": "task-connector",
+  "source": {
+    "id": "sample-file"
+  },
+  "projects": [
+    {
+      "name": "WakeCue",
+      "tasks": [
+        {
+          "externalId": "sample-local-model",
+          "title": "验证本地模型提醒",
+          "nextAction": "先生成一个两分钟内可回答的问题",
+          "completed": false
+        }
+      ]
+    },
+    {
+      "name": "个人安排",
+      "tasks": [
+        {
+          "externalId": "sample-review",
+          "title": "整理本周计划",
+          "nextAction": "列出最重要的三个结果",
+          "completed": false
+        }
+      ]
+    }
+  ]
+}

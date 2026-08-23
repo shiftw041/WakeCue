@@ -1,13 +1,17 @@
 import { BrowserInputAdapter } from "./adapters/browser-input.js";
 import { AudioStore } from "./adapters/audio-store.js";
 import { LocalStore } from "./adapters/local-store.js";
+import { OllamaClient, normalizeOllamaEndpoint } from "./adapters/ollama-client.js";
+import { TodoistClient } from "./adapters/todoist-client.js";
 import { VisionLab } from "./adapters/vision-lab.js";
 import { AlertnessEstimator } from "./core/estimator.js";
 import { FeatureWindow } from "./core/features.js";
 import { InterventionPolicy, PolicyState } from "./core/policy.js";
 import { isPossiblyAway, normalizeAwayTimeoutMinutes } from "./core/presence.js";
 import { MODES } from "./core/settings.js";
-import { ensureCurrentTask, groupTasksByProject, normalizeProjectName } from "./core/tasks.js";
+import { createTaskConnectorDocument, importTaskConnectorDocument } from "./core/task-connector.js";
+import { ensureCurrentTask, filterProjectNames, groupTasksByProject, listProjectNames, normalizeProjectName, resolveProjectName } from "./core/tasks.js";
+import { createOllamaPromptsPlugin } from "./plugins/ollama-prompts.js";
 import { PluginRegistry } from "./plugins/registry.js";
 import { templatePromptsPlugin } from "./plugins/template-prompts.js";
 
@@ -15,6 +19,8 @@ const $ = (selector, scope = document) => scope.querySelector(selector);
 const $$ = (selector, scope = document) => [...scope.querySelectorAll(selector)];
 const store = new LocalStore();
 const audioStore = new AudioStore();
+const ollamaClient = new OllamaClient();
+const todoistClient = new TodoistClient();
 const registry = new PluginRegistry();
 const features = new FeatureWindow();
 const estimator = new AlertnessEstimator({ baseline: store.loadBaseline() });
@@ -31,6 +37,13 @@ const policy = new InterventionPolicy({
 });
 
 registry.install(templatePromptsPlugin);
+registry.install(createOllamaPromptsPlugin({
+  client: ollamaClient,
+  getConfig: () => ({
+    endpoint: state.settings.ollamaEndpoint,
+    model: state.settings.ollamaModel
+  })
+}));
 
 const state = {
   settings: initialSettings,
@@ -53,7 +66,14 @@ const state = {
   wellnessKind: null,
   sedentaryDueAt: 0,
   waterDueAt: 0,
-  foreground: input.isForeground()
+  foreground: input.isForeground(),
+  ollamaModels: [],
+  ollamaConnection: "idle",
+  ollamaMessage: "尚未检测本机服务。",
+  modelTestResult: "",
+  todoistDocument: null,
+  connectorMessage: "任务文件可随时导入或导出。",
+  modelPromptRequest: 0
 };
 
 function saveSettings(patch) {
@@ -74,6 +94,27 @@ function saveTasks(tasks) {
 
 function currentTask() {
   return state.tasks.find((task) => task.current && !task.completed) || null;
+}
+
+function renderProjectSuggestions(query = "") {
+  const list = $("#task-project-suggestions");
+  const projects = filterProjectNames(listProjectNames(state.tasks), query);
+  list.replaceChildren(...projects.map((project) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = project;
+    button.className = "project-suggestion";
+    button.addEventListener("click", () => {
+      $("#edit-task-project").value = project;
+      renderProjectSuggestions(project);
+      $("#edit-task-project").focus();
+    });
+    return button;
+  }));
+  list.hidden = !projects.length;
+  $("#project-suggestion-note").textContent = projects.length
+    ? `已有 ${projects.length} 个匹配项目`
+    : "保存后会创建新项目";
 }
 
 function setView(name) {
@@ -198,6 +239,16 @@ function dataUrlToBlob(dataUrl) {
   return new Blob([bytes], { type });
 }
 
+function downloadJson(payload, filename) {
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.click();
+  URL.revokeObjectURL(url);
+}
+
 function setMode(modeId) {
   if (!MODES[modeId]) return;
   saveSettings({ mode: modeId });
@@ -260,6 +311,7 @@ function renderSettings() {
   $("#sedentary-interval").value = String([45, 60, 90].includes(Number(state.settings.sedentaryIntervalMinutes)) ? state.settings.sedentaryIntervalMinutes : 60);
   $("#water-reminder-enabled").checked = Boolean(state.settings.waterReminderEnabled);
   $("#water-interval").value = String([30, 45, 60].includes(Number(state.settings.waterIntervalMinutes)) ? state.settings.waterIntervalMinutes : 45);
+  if ($("#ollama-endpoint")) renderIntegrationSettings();
 }
 
 function resetWellnessSchedule(now = Date.now()) {
@@ -302,7 +354,7 @@ function checkWellnessReminders(now = Date.now()) {
 function renderTasks() {
   const incompleteCount = state.tasks.filter((task) => !task.completed).length;
   $("#task-count").textContent = incompleteCount + " / " + state.tasks.length;
-  const projects = [...new Set(state.tasks.map((task) => normalizeProjectName(task.project)))];
+  const projects = listProjectNames(state.tasks);
   $("#project-options").replaceChildren(...projects.map((project) => {
     const option = document.createElement("option");
     option.value = project;
@@ -359,6 +411,7 @@ function renderTasks() {
         const dialog = $("#task-project-dialog");
         dialog.dataset.taskId = task.id;
         $("#edit-task-project").value = normalizeProjectName(task.project);
+        renderProjectSuggestions();
         dialog.showModal();
         $("#edit-task-project").select();
       });
@@ -412,13 +465,14 @@ function renderTasks() {
 }
 
 function renderExtensions() {
+  const ollamaReady = state.ollamaConnection === "ready";
   const cards = [
     { icon: "⌨", name: "页面节奏采样", copy: "浏览器版仅在当前页面获得焦点时采样；跨应用监控将在桌面版提供。", status: "已启用" },
     { icon: "✦", name: "本地任务提问", copy: "无需模型，根据当前任务生成短问题。", status: "已启用" },
     { icon: "▣", name: "本地数据仓", copy: "保存设置、任务和聚合节奏基线，不保存原始输入。", status: "已启用" },
-    { icon: "◉", name: "Ollama", copy: "连接本地模型，生成更贴近任务的问题。", status: "待连接", planned: true },
+    { icon: "◉", name: "Ollama", copy: "连接本地模型，生成更贴近任务的问题。", status: ollamaReady ? "已连接" : "待检测", planned: !ollamaReady },
     { icon: "♫", name: "本地点名录音", copy: "录下或导入熟悉的短音，只保存在本机。", status: "已启用" },
-    { icon: "↻", name: "任务连接器", copy: "从日历或任务工具同步近期事项。", status: "待连接", planned: true }
+    { icon: "↻", name: "任务连接器", copy: "通过本地文件或 Todoist 导入近期事项。", status: "已启用" }
   ];
   $("#extension-grid").replaceChildren(...cards.map((item) => {
     const card = document.createElement("article");
@@ -426,6 +480,119 @@ function renderExtensions() {
     card.innerHTML = `<div class="extension-icon">${item.icon}</div><span class="extension-status${item.planned ? " planned" : ""}">${item.status}</span><h2>${item.name}</h2><p>${item.copy}</p>`;
     return card;
   }));
+}
+
+function formatModelSize(bytes) {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "";
+  return bytes >= 1024 ** 3
+    ? `${(bytes / 1024 ** 3).toFixed(1)} GB`
+    : `${Math.round(bytes / 1024 ** 2)} MB`;
+}
+
+function renderIntegrationSettings() {
+  $("#ollama-endpoint").value = state.settings.ollamaEndpoint || "http://127.0.0.1:11434";
+  $("#ollama-model").value = state.settings.ollamaModel || "qwen3.5:0.8b";
+  $("#ollama-enabled").checked = state.settings.promptProvider === "ollama";
+  $("#ollama-model-options").replaceChildren(...state.ollamaModels.map((model) => {
+    const option = document.createElement("option");
+    option.value = model.name;
+    option.label = [model.parameterSize, model.quantization, formatModelSize(model.size)].filter(Boolean).join(" · ");
+    return option;
+  }));
+  const ready = state.ollamaConnection === "ready";
+  const badge = $("#ollama-badge");
+  badge.textContent = ready ? "已连接" : state.ollamaConnection === "checking" ? "检测中" : "待检测";
+  badge.classList.toggle("ready", ready);
+  $("#ollama-status").textContent = state.ollamaMessage;
+  $("#ollama-status").classList.toggle("error", state.ollamaConnection === "error");
+  $("#ollama-test-result").textContent = state.modelTestResult;
+  $("#ollama-test-result").hidden = !state.modelTestResult;
+  $("#connector-status").textContent = state.connectorMessage;
+  $("#import-todoist").disabled = !state.todoistDocument;
+}
+
+function readOllamaForm() {
+  const endpoint = normalizeOllamaEndpoint($("#ollama-endpoint").value);
+  const model = $("#ollama-model").value.trim();
+  if (!model) throw new TypeError("请选择本地模型");
+  return { endpoint, model, enabled: $("#ollama-enabled").checked };
+}
+
+async function detectOllama({ silent = false } = {}) {
+  let form;
+  try {
+    form = readOllamaForm();
+  } catch (error) {
+    state.ollamaConnection = "error";
+    state.ollamaMessage = error.message;
+    renderIntegrationSettings();
+    return false;
+  }
+  state.ollamaConnection = "checking";
+  state.ollamaMessage = "正在读取本机模型列表…";
+  renderIntegrationSettings();
+  try {
+    state.ollamaModels = await ollamaClient.listModels(form.endpoint);
+    const selected = state.ollamaModels.find((model) => model.name === form.model || model.name.startsWith(`${form.model}:`));
+    state.ollamaConnection = selected ? "ready" : "error";
+    state.ollamaMessage = selected
+      ? `${selected.name} · ${[selected.parameterSize, selected.quantization, formatModelSize(selected.size)].filter(Boolean).join(" · ")}`
+      : `Ollama 已连接，但没有找到 ${form.model}`;
+    if (selected && selected.name !== form.model) $("#ollama-model").value = selected.name;
+    renderExtensions();
+    renderIntegrationSettings();
+    if (!silent) showToast(selected ? "本地模型已连接" : "服务可用，但模型尚未安装");
+    return Boolean(selected);
+  } catch (error) {
+    state.ollamaConnection = "error";
+    state.ollamaMessage = error?.message || "无法连接本机 Ollama";
+    renderExtensions();
+    renderIntegrationSettings();
+    if (!silent) showToast("未连接到本机 Ollama");
+    return false;
+  }
+}
+
+async function testOllamaPrompt() {
+  const form = readOllamaForm();
+  saveSettings({
+    ollamaEndpoint: form.endpoint,
+    ollamaModel: form.model,
+    promptProvider: form.enabled ? "ollama" : "template"
+  });
+  state.modelTestResult = "";
+  const ready = await detectOllama();
+  if (!ready) return;
+  const detectedModel = $("#ollama-model").value;
+  saveSettings({ ollamaModel: detectedModel });
+  state.ollamaMessage = "正在生成测试问题…";
+  renderIntegrationSettings();
+  try {
+    const prompt = await ollamaClient.generateWakePrompt({
+      endpoint: form.endpoint,
+      model: detectedModel,
+      nickname: state.settings.nickname,
+      role: state.settings.role,
+      task: currentTask()
+    });
+    state.modelTestResult = `${prompt.cue} ${prompt.question}`;
+    state.ollamaMessage = `${prompt.model} 已生成问题${prompt.usedFallback ? " · 已通过质量校准" : ""}${prompt.durationMs ? ` · ${prompt.durationMs} ms` : ""}`;
+    state.ollamaConnection = "ready";
+    renderIntegrationSettings();
+    showToast("本地模型提问测试通过");
+  } catch (error) {
+    state.ollamaConnection = "error";
+    state.ollamaMessage = error?.message || "本地模型测试失败";
+    renderIntegrationSettings();
+  }
+}
+
+function importConnectorDocument(document) {
+  const result = importTaskConnectorDocument(document, state.tasks);
+  saveTasks(result.tasks);
+  state.connectorMessage = `已新增 ${result.added} 项，更新 ${result.updated} 项，跳过 ${result.skipped} 项。`;
+  renderIntegrationSettings();
+  return result;
 }
 
 function renderVisionLabUpdate(result) {
@@ -563,6 +730,24 @@ function refreshLiveSnapshot() {
   renderStatus();
 }
 
+async function requestModelWakePrompt() {
+  if (state.settings.promptProvider !== "ollama") return;
+  const requestId = ++state.modelPromptRequest;
+  const provider = registry.getProvider("prompt-provider", "org.wakecue.ollama-prompts");
+  try {
+    const prompt = await provider.generate({
+      nickname: state.settings.nickname,
+      role: state.settings.role,
+      task: currentTask()
+    });
+    if (requestId !== state.modelPromptRequest || policy.state !== PolicyState.ESCALATED) return;
+    $("#escalation-title").textContent = prompt.cue;
+    $("#wake-question").textContent = prompt.question;
+  } catch {
+    if (requestId === state.modelPromptRequest) state.ollamaConnection = "error";
+  }
+}
+
 function renderPolicy(now = Date.now()) {
   const snapshot = policy.snapshot(now);
   const nudge = $("#nudge");
@@ -578,12 +763,13 @@ function renderPolicy(now = Date.now()) {
     $("#nudge-address").textContent = state.settings.nickname ? `${state.settings.nickname}，在吗？` : "在吗？";
   }
 
-  if (snapshot.state === PolicyState.ESCALATED) {
-    const promptProvider = registry.getProvider("prompt-provider");
+  if (snapshot.state === PolicyState.ESCALATED && state.lastPolicyState !== PolicyState.ESCALATED) {
+    const promptProvider = registry.getProvider("prompt-provider", "org.wakecue.template-prompts");
     const prompt = promptProvider.generate({ nickname: state.settings.nickname, task: currentTask() });
     $("#escalation-title").textContent = prompt.cue;
     $("#wake-question").textContent = prompt.question;
-    if (state.lastPolicyState !== PolicyState.ESCALATED) setTimeout(() => $("#wake-answer").focus(), 50);
+    requestModelWakePrompt();
+    setTimeout(() => $("#wake-answer").focus(), 50);
   }
 
   if (snapshot.state === PolicyState.RESTING) {
@@ -827,6 +1013,60 @@ $("#start-vision-test").addEventListener("click", () => {
   else visionLab.start();
 });
 
+$("#detect-ollama").addEventListener("click", () => detectOllama());
+$("#ollama-settings-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  testOllamaPrompt().catch((error) => {
+    state.ollamaConnection = "error";
+    state.ollamaMessage = error?.message || "本地模型测试失败";
+    renderIntegrationSettings();
+  });
+});
+
+$("#export-task-file").addEventListener("click", () => {
+  downloadJson(createTaskConnectorDocument(state.tasks), `wakecue-tasks-${new Date().toISOString().slice(0, 10)}.json`);
+  state.connectorMessage = `已导出 ${state.tasks.length} 项任务。`;
+  renderIntegrationSettings();
+});
+$("#import-task-file").addEventListener("change", async (event) => {
+  const file = event.target.files?.[0];
+  if (!file) return;
+  try {
+    importConnectorDocument(JSON.parse(await file.text()));
+    showToast("任务文件导入完成");
+  } catch (error) {
+    state.connectorMessage = error?.message || "任务文件导入失败";
+    renderIntegrationSettings();
+  }
+  event.target.value = "";
+});
+$("#preview-todoist").addEventListener("click", async () => {
+  const button = $("#preview-todoist");
+  button.disabled = true;
+  state.todoistDocument = null;
+  state.connectorMessage = "正在读取 Todoist 项目与任务…";
+  renderIntegrationSettings();
+  try {
+    state.todoistDocument = await todoistClient.createConnectorDocument($("#todoist-token").value);
+    const projectCount = state.todoistDocument.projects.length;
+    const taskCount = state.todoistDocument.projects.reduce((total, project) => total + project.tasks.length, 0);
+    state.connectorMessage = `已读取 ${projectCount} 个项目、${taskCount} 项任务，确认后再导入。`;
+  } catch (error) {
+    state.connectorMessage = error?.message || "Todoist 连接失败";
+  } finally {
+    button.disabled = false;
+    renderIntegrationSettings();
+  }
+});
+$("#import-todoist").addEventListener("click", () => {
+  if (!state.todoistDocument) return;
+  importConnectorDocument(state.todoistDocument);
+  state.todoistDocument = null;
+  $("#todoist-token").value = "";
+  renderIntegrationSettings();
+  showToast("Todoist 任务已导入");
+});
+
 $$('[data-response]').forEach((button) => button.addEventListener("click", () => handleResponse(button.dataset.response)));
 $("#resume-monitoring").addEventListener("click", () => { policy.respond("resume"); renderPolicy(); showToast("已恢复清醒监控"); });
 $("#preview-sound").addEventListener("click", () => playCue(true));
@@ -866,7 +1106,7 @@ $("#delete-cue").addEventListener("click", async () => {
 
 $("#task-form").addEventListener("submit", (event) => {
   event.preventDefault();
-  const project = normalizeProjectName($("#task-project").value);
+  const project = resolveProjectName($("#task-project").value, listProjectNames(state.tasks));
   const title = $("#task-title").value.trim();
   const nextAction = $("#task-next-action").value.trim();
   if (!title) return;
@@ -880,7 +1120,7 @@ $("#task-project-form").addEventListener("submit", (event) => {
   event.preventDefault();
   const dialog = $("#task-project-dialog");
   const taskId = dialog.dataset.taskId;
-  const project = normalizeProjectName($("#edit-task-project").value);
+  const project = resolveProjectName($("#edit-task-project").value, listProjectNames(state.tasks));
   if (!state.tasks.some((task) => task.id === taskId)) {
     dialog.close();
     return;
@@ -889,6 +1129,7 @@ $("#task-project-form").addEventListener("submit", (event) => {
   dialog.close();
   showToast("任务已移至“" + project + "”");
 });
+$("#edit-task-project").addEventListener("input", (event) => renderProjectSuggestions(event.currentTarget.value));
 $("#task-project-cancel").addEventListener("click", () => $("#task-project-dialog").close());
 
 $("#profile-form").addEventListener("submit", (event) => {
@@ -973,6 +1214,7 @@ updateClock();
 renderVoiceCue();
 resetWellnessSchedule();
 audioStore.loadCue().then(setCueRecord).catch(() => showToast("点名录音读取失败"));
+if (state.settings.promptProvider === "ollama") setTimeout(() => detectOllama({ silent: true }), 0);
 
 setInterval(updateClock, 1_000);
 setInterval(evaluateWindow, 5_000);
