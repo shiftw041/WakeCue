@@ -8,7 +8,7 @@ export const MODES = Object.freeze({
   reading: {
     id: "reading",
     name: "阅读模式",
-    short: "低输入时用轻量定时确认兜底",
+    short: "暂停低输入判断，避免阅读时误报",
     accent: "blue"
   },
   focus: {

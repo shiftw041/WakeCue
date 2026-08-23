@@ -266,7 +266,7 @@
           <div class="privacy-grid">
             <article class="card privacy-card safe"><span>✓</span><h2>会处理</h2><ul><li>键盘与鼠标事件类型</li><li>事件时间与相对位移</li><li>一分钟内的聚合节奏</li><li>视觉实验中的眨眼聚合值</li><li>你主动添加的近期任务</li></ul></article>
             <article class="card privacy-card blocked"><span>×</span><h2>不会采集</h2><ul><li>按键字符与输入内容</li><li>屏幕、剪贴板与后台摄像头</li><li>视觉实验的画面与人脸图像</li><li>窗口标题、网址与文件名</li><li>可还原的鼠标轨迹</li></ul></article>
-            <article class="card data-actions-card"><div><span class="card-kicker">本地备份</span><h2>导出与恢复</h2><p>备份包含设置、项目待办和自定义点名录音。</p></div><div class="data-action-buttons"><button class="secondary-button" id="export-local-data">导出备份</button><label class="file-button">恢复备份<input id="import-local-data" type="file" accept="application/json,.json" hidden /></label></div></article>
+            <article class="card data-actions-card"><div><span class="card-kicker">本地备份</span><h2>导出与恢复</h2><p>备份包含设置、项目待办、个人节奏基线和自定义点名录音。</p></div><div class="data-action-buttons"><button class="secondary-button" id="export-local-data">导出备份</button><label class="file-button">恢复备份<input id="import-local-data" type="file" accept="application/json,.json" hidden /></label></div></article>
             <article class="card data-actions-card"><div><span class="card-kicker">本地数据</span><h2>随时清空</h2><p>清空会删除称呼、设置、任务和点名录音，并重新开始基线校准。</p></div><button class="danger-button" id="clear-local-data">清空本地数据</button></article>
           </div>
         </section>
@@ -291,6 +291,14 @@
         </section>
       </main>
     </div>
+
+    <dialog class="task-project-dialog" id="task-project-dialog">
+      <form id="task-project-form" class="stack-form">
+        <div><span class="card-kicker">调整分类</span><h2>移动任务</h2><p>选择已有项目，或输入新的项目名称。</p></div>
+        <label>所属项目<input id="edit-task-project" maxlength="50" list="project-options" required /></label>
+        <div class="dialog-actions"><button class="secondary-button" id="task-project-cancel" type="button">取消</button><button class="primary-button" type="submit">保存分类</button></div>
+      </form>
+    </dialog>
 
     <div class="state-banner" id="state-banner" hidden>
       <div class="banner-icon">☕</div><div><strong id="banner-title">正在休息</strong><span id="banner-subtitle">回来后继续监控</span></div>

@@ -21,7 +21,7 @@ ContextAdapter ─────────────────────�
 ## 模块职责
 
 - `src/core/`：事件契约、特征聚合、风险估计和提醒状态机，不访问 DOM。
-- `src/adapters/`：浏览器输入、LocalStorage、IndexedDB 点名录音和后续系统能力。
+- `src/adapters/`：浏览器前台输入、LocalStorage 聚合基线、IndexedDB 点名录音和后续系统能力。
 - `src/plugins/`：模型、语音、任务来源等扩展注册表。
 - `src/index.html`、`src/styles.css` 与 `src/app.js`：产品页面和提醒交互。
 - `tests/`：检测、策略、隐私与持久化行为。

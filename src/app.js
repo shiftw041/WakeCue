@@ -17,7 +17,7 @@ const store = new LocalStore();
 const audioStore = new AudioStore();
 const registry = new PluginRegistry();
 const features = new FeatureWindow();
-const estimator = new AlertnessEstimator();
+const estimator = new AlertnessEstimator({ baseline: store.loadBaseline() });
 const input = new BrowserInputAdapter(window);
 const visionLab = new VisionLab({
   video: $("#vision-preview"),
@@ -52,7 +52,8 @@ const state = {
   cueDiagnostic: "",
   wellnessKind: null,
   sedentaryDueAt: 0,
-  waterDueAt: 0
+  waterDueAt: 0,
+  foreground: input.isForeground()
 };
 
 function saveSettings(patch) {
@@ -349,6 +350,18 @@ function renderTasks() {
 
       const actions = document.createElement("div");
       actions.className = "task-actions";
+      const categorize = document.createElement("button");
+      categorize.className = "task-category-button";
+      categorize.type = "button";
+      categorize.textContent = "分类";
+      categorize.title = "调整所属项目";
+      categorize.addEventListener("click", () => {
+        const dialog = $("#task-project-dialog");
+        dialog.dataset.taskId = task.id;
+        $("#edit-task-project").value = normalizeProjectName(task.project);
+        dialog.showModal();
+        $("#edit-task-project").select();
+      });
       const complete = document.createElement("button");
       complete.type = "button";
       complete.textContent = task.completed ? "↺" : "✓";
@@ -364,7 +377,7 @@ function renderTasks() {
       remove.textContent = "×";
       remove.title = "删除事项";
       remove.addEventListener("click", () => saveTasks(state.tasks.filter((entry) => entry.id !== task.id)));
-      actions.append(complete, remove);
+      actions.append(categorize, complete, remove);
       item.append(radio, copy, actions);
       projectSection.append(item);
     }
@@ -400,9 +413,9 @@ function renderTasks() {
 
 function renderExtensions() {
   const cards = [
-    { icon: "⌨", name: "页面节奏采样", copy: "当前页面获得焦点时，分析事件类型、时间和相对位移。", status: "已启用" },
+    { icon: "⌨", name: "页面节奏采样", copy: "浏览器版仅在当前页面获得焦点时采样；跨应用监控将在桌面版提供。", status: "已启用" },
     { icon: "✦", name: "本地任务提问", copy: "无需模型，根据当前任务生成短问题。", status: "已启用" },
-    { icon: "▣", name: "本地数据仓", copy: "保存模式、称呼和任务，不保存原始输入。", status: "已启用" },
+    { icon: "▣", name: "本地数据仓", copy: "保存设置、任务和聚合节奏基线，不保存原始输入。", status: "已启用" },
     { icon: "◉", name: "Ollama", copy: "连接本地模型，生成更贴近任务的问题。", status: "待连接", planned: true },
     { icon: "♫", name: "本地点名录音", copy: "录下或导入熟悉的短音，只保存在本机。", status: "已启用" },
     { icon: "↻", name: "任务连接器", copy: "从日历或任务工具同步近期事项。", status: "待连接", planned: true }
@@ -499,16 +512,24 @@ function renderStatus() {
   const possibleAway = isPossiblyAway(currentFeatures.idleMs, state.settings.awayTimeoutMinutes);
   const descriptions = {
     "insufficient-data": ["数据不足", "继续自然工作。输入事件足够后，醒点才会评估节奏。"],
+    "out-of-scope": ["等待当前页面", "浏览器版只在醒点页面获得焦点时采样。切换到其他应用不会被误判为困顿。"],
+    "reading-protected": ["阅读保护中", "阅读模式暂停低输入提醒。需要根据键鼠节奏自然触发时，请切换到智能或深度模式。"],
     "possible-away": ["可能离开座位", `${normalizeAwayTimeoutMinutes(state.settings.awayTimeoutMinutes)} 分钟没有输入。仅靠键鼠无法判断你是暂离、阅读还是困倦，因此不会自动提醒。`],
     calibrating: ["正在建立基线", "继续正常工作，采集足够的节奏数据后会形成个人基线。"],
     stable: ["节奏稳定", "当前节奏接近你的个人基线，无需打扰。"],
     elevated: ["节奏有些下降", estimate.reasons?.join("，") || "连续观察后再决定是否提醒。"]
   };
-  const statusKey = possibleAway ? "possible-away" : estimate.status;
+  const statusKey = state.settings.mode === "reading"
+    ? "reading-protected"
+    : !state.foreground
+      ? "out-of-scope"
+      : possibleAway
+        ? "possible-away"
+        : estimate.status;
   const [title, description] = descriptions[statusKey] || descriptions["insufficient-data"];
   $("#status-title").textContent = state.settings.monitoring ? title : "监控已暂停";
   $("#status-description").textContent = state.settings.monitoring ? description : "恢复后重新分析键鼠节奏。";
-  $("#status-score").textContent = ["insufficient-data", "calibrating", "possible-away"].includes(statusKey) ? "--" : String(riskPercent);
+  $("#status-score").textContent = ["insufficient-data", "calibrating", "possible-away", "out-of-scope", "reading-protected"].includes(statusKey) ? "--" : String(riskPercent);
   $("#status-ring").style.setProperty("--progress", `${Math.max(4, riskPercent * 3.6)}deg`);
   $("#calibration-value").textContent = `${calibration}%`;
   $("#calibration-progress").style.width = `${calibration}%`;
@@ -528,12 +549,15 @@ function renderSignalDetails() {
       ? "刚刚"
       : formatRemaining(snapshot.idleMs);
   const remaining = Math.max(0, features.minimumEvents - snapshot.eventCount);
-  $("#signal-note").textContent = remaining
-    ? "最近一分钟还需 " + remaining + " 个事件才能评估；频率每秒刷新。"
-    : "输入量已满足评估条件；风险状态每 5 秒更新。";
+  $("#signal-note").textContent = !state.foreground
+    ? "当前页面未获得焦点，浏览器版暂停采样。"
+    : remaining
+      ? "最近一分钟还需 " + remaining + " 个事件才能评估；频率每秒刷新。"
+      : "输入量已满足评估条件；风险状态每 5 秒更新。";
 }
 
 function refreshLiveSnapshot() {
+  state.foreground = input.isForeground();
   state.currentFeatures = features.snapshot(performance.now());
   renderSignalDetails();
   renderStatus();
@@ -585,16 +609,21 @@ function handleResponse(action) {
 function evaluateWindow() {
   const snapshot = features.snapshot(performance.now());
   state.currentFeatures = snapshot;
+  state.foreground = input.isForeground();
 
-  if (snapshot.sufficientData && estimator.calibrationProgress < 1) estimator.addBaseline(snapshot);
+  if (state.foreground && snapshot.sufficientData && estimator.calibrationProgress < 1 && estimator.addBaseline(snapshot)) {
+    store.saveBaseline(estimator.exportBaseline());
+  }
   state.estimate = estimator.estimate(snapshot);
 
   const keyIntensity = Math.min(100, snapshot.keyRate / 1.3);
   const mouseIntensity = Math.min(100, snapshot.mouseRate / 5);
   state.rhythm = [...state.rhythm.slice(1), { keys: keyIntensity, mouse: mouseIntensity }];
 
-  if (state.settings.monitoring && !["quiet", "reading"].includes(state.settings.mode)) {
+  if (state.settings.monitoring && state.foreground && !["quiet", "reading"].includes(state.settings.mode)) {
     policy.observe(state.estimate);
+  } else if (state.settings.monitoring && !state.foreground) {
+    policy.observe({ status: "insufficient-data", risk: 0, confidence: 0 });
   }
   renderStatus();
   renderSignalDetails();
@@ -846,6 +875,21 @@ $("#task-form").addEventListener("submit", (event) => {
   event.currentTarget.reset();
   showToast(task.current ? "已设为当前任务" : "任务已添加");
 });
+
+$("#task-project-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const dialog = $("#task-project-dialog");
+  const taskId = dialog.dataset.taskId;
+  const project = normalizeProjectName($("#edit-task-project").value);
+  if (!state.tasks.some((task) => task.id === taskId)) {
+    dialog.close();
+    return;
+  }
+  saveTasks(state.tasks.map((task) => task.id === taskId ? { ...task, project } : task));
+  dialog.close();
+  showToast("任务已移至“" + project + "”");
+});
+$("#task-project-cancel").addEventListener("click", () => $("#task-project-dialog").close());
 
 $("#profile-form").addEventListener("submit", (event) => {
   event.preventDefault();

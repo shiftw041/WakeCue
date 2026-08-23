@@ -18,6 +18,12 @@ export class BrowserInputAdapter {
     for (const subscriber of this.subscribers) subscriber(event);
   }
 
+  isForeground() {
+    const document = this.target.document;
+    if (!document) return true;
+    return document.visibilityState !== "hidden" && document.hasFocus();
+  }
+
   start() {
     if (this.abortController) return;
     this.abortController = new AbortController();
