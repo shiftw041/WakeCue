@@ -1,0 +1,276 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#f5f6f0" />
+    <title>醒点 WakeCue</title>
+    <link rel="icon" href="/src/assets/logo.svg" />
+    <link rel="stylesheet" href="/src/styles.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <aside class="sidebar">
+        <div class="brand">
+          <img src="/src/assets/logo.svg" alt="" width="46" height="46" />
+          <div>
+            <strong>醒点</strong>
+            <span>WakeCue</span>
+          </div>
+        </div>
+
+        <nav class="main-nav" aria-label="主要导航">
+          <button class="nav-item active" data-view-target="dashboard">
+            <span class="nav-icon">⌁</span><span>清醒台</span>
+          </button>
+          <button class="nav-item" data-view-target="modes">
+            <span class="nav-icon">◫</span><span>模式与提醒</span>
+          </button>
+          <button class="nav-item" data-view-target="tasks">
+            <span class="nav-icon">✓</span><span>当前任务</span>
+          </button>
+          <button class="nav-item" data-view-target="voice">
+            <span class="nav-icon">⌁</span><span>声音与角色</span>
+          </button>
+          <button class="nav-item" data-view-target="privacy">
+            <span class="nav-icon">◇</span><span>数据与隐私</span>
+          </button>
+          <button class="nav-item" data-view-target="extensions">
+            <span class="nav-icon">＋</span><span>扩展</span>
+          </button>
+        </nav>
+
+        <div class="sidebar-spacer"></div>
+        <div class="local-badge">
+          <span class="status-dot"></span>
+          <div><strong>数据留在本机</strong><span>原始输入不保存</span></div>
+        </div>
+        <div class="profile-mini">
+          <div class="avatar" id="profile-avatar">醒</div>
+          <div><strong id="profile-name">未设置称呼</strong><span id="profile-role">清醒教练</span></div>
+          <button class="icon-button" data-view-target="voice" aria-label="打开声音与角色">›</button>
+        </div>
+      </aside>
+
+      <main class="workspace">
+        <header class="topbar">
+          <div class="mobile-brand"><img src="/src/assets/logo.svg" alt="" /><strong>醒点</strong></div>
+          <div class="monitor-control">
+            <div>
+              <span class="monitor-label">清醒监控</span>
+              <span class="monitor-subtitle" id="monitor-subtitle">仅分析本窗口的键鼠节奏</span>
+            </div>
+            <button class="toggle active" id="monitor-toggle" role="switch" aria-checked="true" aria-label="清醒监控开关"><span></span></button>
+          </div>
+          <div class="top-actions">
+            <button class="ghost-button" id="test-reminder"><span class="button-pulse"></span>测试提醒</button>
+            <div class="clock"><strong id="clock-time">--:--</strong><span id="clock-date">----</span></div>
+          </div>
+        </header>
+
+        <section class="view active" data-view="dashboard">
+          <div class="page-heading dashboard-heading">
+            <div>
+              <p class="eyebrow" id="greeting">下午好</p>
+              <h1>保持清醒，也尊重疲惫。</h1>
+              <p>醒点正在学习你的工作节奏，只在值得打断的时候叫你一声。</p>
+            </div>
+            <button class="primary-button" data-view-target="tasks"><span>＋</span>添加当前任务</button>
+          </div>
+
+          <div class="dashboard-grid">
+            <article class="card status-card">
+              <div class="card-heading">
+                <div><span class="card-kicker">当前状态</span><h2 id="status-title">正在建立基线</h2></div>
+                <span class="live-badge"><i></i>实时</span>
+              </div>
+              <div class="status-visual">
+                <div class="status-ring" id="status-ring" style="--progress: 0deg">
+                  <div class="status-ring-inner">
+                    <strong id="status-score">--</strong>
+                    <span>风险指数</span>
+                  </div>
+                </div>
+                <div class="status-copy">
+                  <p id="status-description">继续正常工作，采集足够的节奏数据后会形成个人基线。</p>
+                  <div class="calibration-row"><span>基线进度</span><strong id="calibration-value">0%</strong></div>
+                  <div class="progress-track"><span id="calibration-progress" style="width: 0%"></span></div>
+                </div>
+              </div>
+              <div class="metrics-row">
+                <div><span>窗口事件</span><strong id="metric-events">0</strong></div>
+                <div><span>数据置信度</span><strong id="metric-confidence">0%</strong></div>
+                <div><span>本次专注</span><strong id="metric-session">00:00</strong></div>
+              </div>
+            </article>
+
+            <article class="card task-focus-card">
+              <div class="card-heading">
+                <div><span class="card-kicker">此刻最重要</span><h2>当前任务</h2></div>
+                <button class="text-button" data-view-target="tasks">管理</button>
+              </div>
+              <div id="current-task-slot" class="empty-task">
+                <div class="empty-icon">↗</div>
+                <strong>先定一件要推进的事</strong>
+                <p>任务会成为困顿时把思路拉回来的锚点。</p>
+                <button class="secondary-button" data-view-target="tasks">添加任务</button>
+              </div>
+            </article>
+
+            <article class="card mode-card-wide">
+              <div class="card-heading">
+                <div><span class="card-kicker">工作方式</span><h2>提醒模式</h2></div>
+                <button class="text-button" data-view-target="modes">全部模式</button>
+              </div>
+              <div class="active-mode-panel">
+                <div class="mode-symbol" id="active-mode-symbol">⌁</div>
+                <div><strong id="active-mode-name">智能监控</strong><p id="active-mode-description">根据键鼠节奏决定提醒时机</p></div>
+                <span class="mode-state">使用中</span>
+              </div>
+              <div class="mode-quick-row">
+                <button data-mode-quick="adaptive" class="active">智能</button>
+                <button data-mode-quick="reading">阅读</button>
+                <button data-mode-quick="focus">深度</button>
+                <button data-mode-quick="quiet">免打扰</button>
+              </div>
+            </article>
+
+            <article class="card rhythm-card">
+              <div class="card-heading">
+                <div><span class="card-kicker">最近一分钟</span><h2>节奏脉冲</h2></div>
+                <span class="muted-label">只显示聚合强度</span>
+              </div>
+              <div class="rhythm-bars" id="rhythm-bars" aria-label="最近一分钟活动强度"></div>
+              <div class="rhythm-legend"><span><i class="key-color"></i>键盘</span><span><i class="mouse-color"></i>鼠标</span><em>现在</em></div>
+            </article>
+          </div>
+        </section>
+
+        <section class="view" data-view="modes" hidden>
+          <div class="page-heading"><div><p class="eyebrow">提醒策略</p><h1>选择今天的工作方式</h1><p>不同模式只改变提醒时机，不改变隐私边界。</p></div></div>
+          <div class="mode-grid" id="mode-grid"></div>
+          <article class="card strategy-settings-card">
+            <div class="card-heading"><div><span class="card-kicker">反应节奏</span><h2>给自己多久回应？</h2></div></div>
+            <form id="alert-settings-form" class="inline-settings-form">
+              <label>允许反应时间
+                <select id="nudge-timeout">
+                  <option value="3">3 秒</option>
+                  <option value="5">5 秒</option>
+                  <option value="8">8 秒</option>
+                </select>
+              </label>
+              <label>未响应时
+                <select id="no-response-action">
+                  <option value="escalate">打开任务复位</option>
+                  <option value="rest">开始休息 5 分钟</option>
+                  <option value="dnd">免打扰 30 分钟</option>
+                </select>
+              </label>
+              <button class="primary-button" type="submit">保存提醒节奏</button>
+            </form>
+          </article>
+          <article class="card flow-card">
+            <div class="card-heading"><div><span class="card-kicker">分级提醒</span><h2>轻轻叫你，再决定是否升级</h2></div></div>
+            <div class="flow-steps">
+              <div><span>01</span><strong>节奏异常</strong><p>连续窗口达到风险阈值</p></div><b>→</b>
+              <div><span>02</span><strong>轻提醒</strong><p id="flow-timeout-copy">5 秒内确认自己还在</p></div><b>→</b>
+              <div><span>03</span><strong id="flow-no-response-title">任务复位</strong><p id="flow-no-response-copy">未响应时唤回当前任务</p></div><b>→</b>
+              <div><span>04</span><strong>休息或继续</strong><p>由你决定下一步</p></div>
+            </div>
+          </article>
+        </section>
+
+        <section class="view" data-view="tasks" hidden>
+          <div class="page-heading"><div><p class="eyebrow">任务锚点</p><h1>现在要推进什么？</h1><p>只保留近期最重要的几件事，提醒才会短而准确。</p></div></div>
+          <div class="two-column-page">
+            <article class="card task-editor-card">
+              <div class="card-heading"><div><span class="card-kicker">新任务</span><h2>添加一个清晰结果</h2></div></div>
+              <form id="task-form" class="stack-form">
+                <label>任务名称<input id="task-title" maxlength="80" placeholder="例如：完成登录接口的异常测试" required /></label>
+                <label>下一步动作<input id="task-next-action" maxlength="100" placeholder="例如：先补充 401 返回的断言" /></label>
+                <button class="primary-button" type="submit">添加到醒点</button>
+              </form>
+            </article>
+            <article class="card task-list-card">
+              <div class="card-heading"><div><span class="card-kicker">近期任务</span><h2>选择当前锚点</h2></div><span class="count-badge" id="task-count">0</span></div>
+              <div id="task-list" class="task-list"></div>
+            </article>
+          </div>
+        </section>
+
+        <section class="view" data-view="voice" hidden>
+          <div class="page-heading"><div><p class="eyebrow">只叫给你听</p><h1>称呼、声音与角色</h1><p>第一声提醒保持短促，任务问题保持直接。</p></div></div>
+          <div class="two-column-page">
+            <article class="card settings-card">
+              <div class="card-heading"><div><span class="card-kicker">提醒角色</span><h2>怎么叫你</h2></div></div>
+              <form id="profile-form" class="stack-form">
+                <label>称呼<input id="nickname-input" maxlength="20" placeholder="你的名字或昵称" /></label>
+                <label>角色<select id="role-select"><option>清醒教练</option><option>温和老师</option><option>直接同伴</option><option>家人式关心</option></select></label>
+                <label class="switch-row"><span><strong>提示音</strong><small>轻提醒开始时播放本地短音</small></span><input id="sound-enabled" type="checkbox" checked /></label>
+                <button class="primary-button" type="submit">保存设置</button>
+              </form>
+            </article>
+            <article class="card voice-card">
+              <div class="card-heading"><div><span class="card-kicker">点名声音</span><h2>本地短音</h2></div><span class="alpha-badge">Alpha</span></div>
+              <div class="waveform" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+              <p>轻柔双音 · 本地生成 · 0.8 秒。提示音只在当前输出设备播放。</p>
+              <button class="secondary-button" id="preview-sound">试听提示音</button>
+            </article>
+          </div>
+        </section>
+
+        <section class="view" data-view="privacy" hidden>
+          <div class="page-heading"><div><p class="eyebrow">透明、克制、可删除</p><h1>你的工作内容不属于醒点</h1><p>风险判断只使用事件时间和运动统计。</p></div></div>
+          <div class="privacy-grid">
+            <article class="card privacy-card safe"><span>✓</span><h2>会处理</h2><ul><li>键盘与鼠标事件类型</li><li>事件时间与相对位移</li><li>一分钟内的聚合节奏</li><li>你主动添加的近期任务</li></ul></article>
+            <article class="card privacy-card blocked"><span>×</span><h2>不会采集</h2><ul><li>按键字符与输入内容</li><li>屏幕、摄像头与剪贴板</li><li>窗口标题、网址与文件名</li><li>可还原的鼠标轨迹</li></ul></article>
+            <article class="card data-actions-card"><div><span class="card-kicker">本地数据</span><h2>随时清空</h2><p>清空会删除称呼、设置和任务，并重新开始基线校准。</p></div><button class="danger-button" id="clear-local-data">清空本地数据</button></article>
+          </div>
+        </section>
+
+        <section class="view" data-view="extensions" hidden>
+          <div class="page-heading"><div><p class="eyebrow">能力扩展</p><h1>连接你信任的工具</h1><p>扩展按能力授权，不能读取原始键鼠事件。</p></div></div>
+          <div class="extension-grid" id="extension-grid"></div>
+        </section>
+      </main>
+    </div>
+
+    <div class="state-banner" id="state-banner" hidden>
+      <div class="banner-icon">☕</div><div><strong id="banner-title">正在休息</strong><span id="banner-subtitle">回来后继续监控</span></div>
+      <button class="secondary-button" id="resume-monitoring">现在恢复</button>
+    </div>
+
+    <aside class="nudge" id="nudge" hidden aria-live="assertive">
+      <div class="nudge-top">
+        <div class="nudge-orb"><span></span></div>
+        <div><span class="card-kicker">醒点提醒</span><h2 id="nudge-address">在吗？</h2></div>
+        <div class="countdown"><strong id="nudge-countdown">5</strong><span>秒</span></div>
+      </div>
+      <p>点一下，让醒点知道你还在线。</p>
+      <div class="nudge-actions">
+        <button class="primary-button" data-response="continue">我在，继续监控</button>
+        <button class="secondary-button" data-response="rest">确实困了</button>
+        <button class="icon-button menu-button" id="nudge-more" aria-label="更多选择">•••</button>
+      </div>
+      <button class="dnd-choice" data-response="dnd" hidden>免打扰 30 分钟</button>
+    </aside>
+
+    <div class="escalation-backdrop" id="escalation" hidden>
+      <section class="escalation-card" role="dialog" aria-modal="true" aria-labelledby="escalation-title">
+        <div class="wake-mark"><span></span><i></i></div>
+        <p class="eyebrow">把思路拉回来</p>
+        <h2 id="escalation-title">回到手头这件事。</h2>
+        <p class="wake-question" id="wake-question">接下来两分钟，你准备先完成哪一个具体动作？</p>
+        <form id="wake-form">
+          <input id="wake-answer" maxlength="120" autocomplete="off" placeholder="写下一步，越具体越好" />
+          <button class="primary-button" type="submit">开始两分钟</button>
+        </form>
+        <div class="escalation-actions"><button class="text-button" data-response="rest">先休息 5 分钟</button><button class="text-button" data-response="dnd">免打扰 30 分钟</button></div>
+      </section>
+    </div>
+
+    <div class="toast" id="toast" hidden><span>✓</span><p></p></div>
+
+    <script type="module" src="/src/app.js"></script>
+  </body>
+</html>

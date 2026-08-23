@@ -1,0 +1,17 @@
+{
+  "name": "wakecue",
+  "version": "0.1.0-alpha.1",
+  "private": true,
+  "description": "A local-first alertness companion for focused computer work.",
+  "type": "module",
+  "scripts": {
+    "dev": "node tools/dev-server.mjs",
+    "build": "node tools/build.mjs",
+    "test": "node --test",
+    "check": "node tools/check.mjs && npm test && npm run build"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "license": "Apache-2.0"
+}

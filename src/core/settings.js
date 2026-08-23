@@ -1,0 +1,36 @@
+export const MODES = Object.freeze({
+  adaptive: {
+    id: "adaptive",
+    name: "智能监控",
+    short: "根据键鼠节奏决定提醒时机",
+    accent: "mint"
+  },
+  reading: {
+    id: "reading",
+    name: "阅读模式",
+    short: "低输入时用轻量定时确认兜底",
+    accent: "blue"
+  },
+  focus: {
+    id: "focus",
+    name: "深度工作",
+    short: "减少打扰，只在持续异常时提醒",
+    accent: "violet"
+  },
+  quiet: {
+    id: "quiet",
+    name: "免打扰",
+    short: "暂停主动提醒，保留本地统计",
+    accent: "amber"
+  }
+});
+
+export const defaultSettings = Object.freeze({
+  nickname: "",
+  mode: "adaptive",
+  monitoring: true,
+  soundEnabled: true,
+  nudgeTimeoutSeconds: 5,
+  noResponseAction: "escalate",
+  role: "清醒教练"
+});

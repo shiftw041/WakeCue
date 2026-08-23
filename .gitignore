@@ -1,0 +1,7 @@
+dist/
+.DS_Store
+Thumbs.db
+*.log
+.wakecue/
+.idea/
+.vscode/
