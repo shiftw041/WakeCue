@@ -82,7 +82,7 @@
             <article class="card status-card">
               <div class="card-heading">
                 <div><span class="card-kicker">当前状态</span><h2 id="status-title">正在建立基线</h2></div>
-                <span class="live-badge"><i></i>实时</span>
+                <button class="live-badge" id="signal-toggle" type="button" aria-expanded="false"><i></i>信号详情</button>
               </div>
               <div class="status-visual">
                 <div class="status-ring" id="status-ring" style="--progress: 0deg">
@@ -96,6 +96,13 @@
                   <div class="calibration-row"><span>基线进度</span><strong id="calibration-value">0%</strong></div>
                   <div class="progress-track"><span id="calibration-progress" style="width: 0%"></span></div>
                 </div>
+              </div>
+              <div class="signal-panel" id="signal-panel" hidden>
+                <div><span>键盘频率</span><strong id="signal-key-rate">0 次/分</strong></div>
+                <div><span>鼠标频率</span><strong id="signal-mouse-rate">0 次/分</strong></div>
+                <div><span>点击 / 滚动</span><strong id="signal-action-rate">0 / 0</strong></div>
+                <div><span>距上次输入</span><strong id="signal-idle">尚无输入</strong></div>
+                <p id="signal-note">浏览器 Alpha 只统计醒点页面获得焦点时的事件。</p>
               </div>
               <div class="metrics-row">
                 <div><span>窗口事件</span><strong id="metric-events">0</strong></div>
@@ -169,6 +176,20 @@
               <button class="primary-button" type="submit">保存提醒节奏</button>
             </form>
           </article>
+          <article class="card wellness-settings-card">
+            <div class="card-heading"><div><span class="card-kicker">生活节奏</span><h2>久坐与喝水提醒</h2></div><span class="alpha-badge">Alpha</span></div>
+            <form id="wellness-settings-form" class="wellness-settings-form">
+              <label class="wellness-row">
+                <span><input id="sedentary-reminder-enabled" type="checkbox" /><strong>久坐提醒</strong><small>持续工作一段时间后提醒起身活动</small></span>
+                <select id="sedentary-interval"><option value="45">45 分钟</option><option value="60">60 分钟</option><option value="90">90 分钟</option></select>
+              </label>
+              <label class="wellness-row">
+                <span><input id="water-reminder-enabled" type="checkbox" /><strong>喝水提醒</strong><small>按固定间隔给出轻量提示</small></span>
+                <select id="water-interval"><option value="30">30 分钟</option><option value="45">45 分钟</option><option value="60">60 分钟</option></select>
+              </label>
+              <div class="wellness-actions"><p>浏览器 Alpha 仅在页面打开时计时。</p><button class="secondary-button" id="test-wellness-reminder" type="button">测试</button><button class="primary-button" type="submit">保存生活提醒</button></div>
+            </form>
+          </article>
           <article class="card flow-card">
             <div class="card-heading"><div><span class="card-kicker">分级提醒</span><h2>轻轻叫你，再决定是否升级</h2></div></div>
             <div class="flow-steps">
@@ -186,13 +207,14 @@
             <article class="card task-editor-card">
               <div class="card-heading"><div><span class="card-kicker">新任务</span><h2>添加一个清晰结果</h2></div></div>
               <form id="task-form" class="stack-form">
-                <label>任务名称<input id="task-title" maxlength="80" placeholder="例如：完成登录接口的异常测试" required /></label>
+                <label>所属项目<input id="task-project" maxlength="50" list="project-options" placeholder="例如：WakeCue" /><datalist id="project-options"></datalist></label>
+                <label>具体事项<input id="task-title" maxlength="80" placeholder="例如：完成登录接口的异常测试" required /></label>
                 <label>下一步动作<input id="task-next-action" maxlength="100" placeholder="例如：先补充 401 返回的断言" /></label>
                 <button class="primary-button" type="submit">添加到醒点</button>
               </form>
             </article>
             <article class="card task-list-card">
-              <div class="card-heading"><div><span class="card-kicker">近期任务</span><h2>选择当前锚点</h2></div><span class="count-badge" id="task-count">0</span></div>
+              <div class="card-heading"><div><span class="card-kicker">近期任务</span><h2>项目与待办事项</h2></div><span class="count-badge" id="task-count">0</span></div>
               <div id="task-list" class="task-list"></div>
             </article>
           </div>
@@ -211,10 +233,16 @@
               </form>
             </article>
             <article class="card voice-card">
-              <div class="card-heading"><div><span class="card-kicker">点名声音</span><h2>本地短音</h2></div><span class="alpha-badge">Alpha</span></div>
+              <div class="card-heading"><div><span class="card-kicker">点名声音</span><h2 id="voice-cue-title">双音提示</h2></div><span class="alpha-badge">Alpha</span></div>
               <div class="waveform" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
-              <p>轻柔双音 · 本地生成 · 0.8 秒。提示音只在当前输出设备播放。</p>
-              <button class="secondary-button" id="preview-sound">试听提示音</button>
+              <p id="voice-cue-status">当前播放 0.8 秒本地双音，不会生成人声。</p>
+              <div class="voice-actions">
+                <button class="secondary-button" id="preview-sound" type="button">试听</button>
+                <button class="secondary-button" id="record-cue" type="button">录下点名</button>
+                <label class="file-button">导入短音<input id="import-cue" type="file" accept="audio/*" hidden /></label>
+                <button class="text-button" id="delete-cue" type="button" hidden>恢复双音</button>
+              </div>
+              <small class="voice-privacy">直接录音最长 6 秒，导入文件不超过 3 MB；提醒时优先播放你的本地录音。</small>
             </article>
           </div>
         </section>
@@ -224,7 +252,8 @@
           <div class="privacy-grid">
             <article class="card privacy-card safe"><span>✓</span><h2>会处理</h2><ul><li>键盘与鼠标事件类型</li><li>事件时间与相对位移</li><li>一分钟内的聚合节奏</li><li>你主动添加的近期任务</li></ul></article>
             <article class="card privacy-card blocked"><span>×</span><h2>不会采集</h2><ul><li>按键字符与输入内容</li><li>屏幕、摄像头与剪贴板</li><li>窗口标题、网址与文件名</li><li>可还原的鼠标轨迹</li></ul></article>
-            <article class="card data-actions-card"><div><span class="card-kicker">本地数据</span><h2>随时清空</h2><p>清空会删除称呼、设置和任务，并重新开始基线校准。</p></div><button class="danger-button" id="clear-local-data">清空本地数据</button></article>
+            <article class="card data-actions-card"><div><span class="card-kicker">本地备份</span><h2>导出与恢复</h2><p>备份包含设置、项目待办和自定义点名录音。</p></div><div class="data-action-buttons"><button class="secondary-button" id="export-local-data">导出备份</button><label class="file-button">恢复备份<input id="import-local-data" type="file" accept="application/json,.json" hidden /></label></div></article>
+            <article class="card data-actions-card"><div><span class="card-kicker">本地数据</span><h2>随时清空</h2><p>清空会删除称呼、设置、任务和点名录音，并重新开始基线校准。</p></div><button class="danger-button" id="clear-local-data">清空本地数据</button></article>
           </div>
         </section>
 
@@ -238,6 +267,11 @@
     <div class="state-banner" id="state-banner" hidden>
       <div class="banner-icon">☕</div><div><strong id="banner-title">正在休息</strong><span id="banner-subtitle">回来后继续监控</span></div>
       <button class="secondary-button" id="resume-monitoring">现在恢复</button>
+    </div>
+
+    <div class="state-banner wellness-banner" id="wellness-reminder" hidden>
+      <div class="banner-icon" id="wellness-icon">水</div><div><strong id="wellness-title">该喝水了</strong><span id="wellness-copy">喝几口水，再继续手上的事。</span></div>
+      <button class="secondary-button" id="ack-wellness-reminder">知道了</button>
     </div>
 
     <aside class="nudge" id="nudge" hidden aria-live="assertive">

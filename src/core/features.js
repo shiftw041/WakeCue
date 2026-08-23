@@ -18,10 +18,12 @@ export class FeatureWindow {
     this.windowMs = windowMs;
     this.minimumEvents = minimumEvents;
     this.events = [];
+    this.lastEventAt = null;
   }
 
   add(event) {
     this.events.push(event);
+    this.lastEventAt = event.timestamp;
     this.prune(event.timestamp);
   }
 
@@ -48,6 +50,7 @@ export class FeatureWindow {
     return Object.freeze({
       schemaVersion: 1,
       capturedAt: now,
+      idleMs: this.lastEventAt === null ? null : Math.max(0, now - this.lastEventAt),
       eventCount: this.events.length,
       sufficientData: this.events.length >= this.minimumEvents,
       coverage,

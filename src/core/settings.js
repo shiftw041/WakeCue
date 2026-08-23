@@ -32,5 +32,9 @@ export const defaultSettings = Object.freeze({
   soundEnabled: true,
   nudgeTimeoutSeconds: 5,
   noResponseAction: "escalate",
+  sedentaryReminderEnabled: false,
+  sedentaryIntervalMinutes: 60,
+  waterReminderEnabled: false,
+  waterIntervalMinutes: 45,
   role: "清醒教练"
 });

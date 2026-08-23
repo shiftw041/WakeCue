@@ -24,3 +24,20 @@ test("local store recovers from malformed data", () => {
   const store = new LocalStore(storage);
   assert.deepEqual(store.loadTasks(), []);
 });
+
+test("local store exports and restores a versioned backup", () => {
+  const source = new LocalStore(new MemoryStorage());
+  source.saveSettings({ mode: "focus", nickname: "阿醒" });
+  source.saveTasks([{ id: "1", title: "完成报告", project: "工作" }]);
+  const backup = source.createBackup();
+
+  const target = new LocalStore(new MemoryStorage());
+  const restored = target.restoreBackup(backup);
+  assert.equal(restored.settings.mode, "focus");
+  assert.equal(restored.tasks[0].project, "工作");
+});
+
+test("local store rejects unknown backup formats", () => {
+  const store = new LocalStore(new MemoryStorage());
+  assert.throws(() => store.restoreBackup({ schemaVersion: 2, product: "WakeCue" }), TypeError);
+});

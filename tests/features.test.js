@@ -30,4 +30,5 @@ test("feature window prunes expired events", () => {
   const window = new FeatureWindow({ windowMs: 100, minimumEvents: 1 });
   window.add(createInputEvent("key-press", 10));
   assert.equal(window.snapshot(200).eventCount, 0);
+  assert.equal(window.snapshot(200).idleMs, 190);
 });

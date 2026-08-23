@@ -1,15 +1,18 @@
 import { BrowserInputAdapter } from "./adapters/browser-input.js";
+import { AudioStore } from "./adapters/audio-store.js";
 import { LocalStore } from "./adapters/local-store.js";
 import { AlertnessEstimator } from "./core/estimator.js";
 import { FeatureWindow } from "./core/features.js";
 import { InterventionPolicy, PolicyState } from "./core/policy.js";
 import { MODES } from "./core/settings.js";
+import { ensureCurrentTask, groupTasksByProject, normalizeProjectName } from "./core/tasks.js";
 import { PluginRegistry } from "./plugins/registry.js";
 import { templatePromptsPlugin } from "./plugins/template-prompts.js";
 
 const $ = (selector, scope = document) => scope.querySelector(selector);
 const $$ = (selector, scope = document) => [...scope.querySelectorAll(selector)];
 const store = new LocalStore();
+const audioStore = new AudioStore();
 const registry = new PluginRegistry();
 const features = new FeatureWindow();
 const estimator = new AlertnessEstimator();
@@ -24,13 +27,21 @@ registry.install(templatePromptsPlugin);
 
 const state = {
   settings: initialSettings,
-  tasks: store.loadTasks(),
+  tasks: ensureCurrentTask(store.loadTasks()),
   currentFeatures: features.snapshot(performance.now()),
   estimate: { status: "insufficient-data", risk: 0, confidence: 0, reasons: [] },
   sessionStartedAt: Date.now(),
-  rhythm: Array.from({ length: 18 }, () => ({ keys: 0, mouse: 0 })),
+  rhythm: Array.from({ length: 12 }, () => ({ keys: 0, mouse: 0 })),
   toastTimer: null,
-  lastPolicyState: policy.state
+  lastPolicyState: policy.state,
+  cueRecord: null,
+  cueUrl: null,
+  recorder: null,
+  recordingStream: null,
+  recordingTimer: null,
+  wellnessKind: null,
+  sedentaryDueAt: 0,
+  waterDueAt: 0
 };
 
 function saveSettings(patch) {
@@ -44,13 +55,13 @@ function saveSettings(patch) {
 }
 
 function saveTasks(tasks) {
-  state.tasks = tasks;
-  store.saveTasks(tasks);
+  state.tasks = ensureCurrentTask(tasks);
+  store.saveTasks(state.tasks);
   renderTasks();
 }
 
 function currentTask() {
-  return state.tasks.find((task) => task.current) || null;
+  return state.tasks.find((task) => task.current && !task.completed) || null;
 }
 
 function setView(name) {
@@ -78,28 +89,82 @@ function showToast(message) {
   state.toastTimer = setTimeout(() => { toast.hidden = true; }, 2_400);
 }
 
-function playCue() {
-  if (!state.settings.soundEnabled) return;
-  try {
-    const context = new AudioContext();
-    const gain = context.createGain();
-    gain.gain.setValueAtTime(0.0001, context.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.12, context.currentTime + 0.04);
-    gain.gain.exponentialRampToValueAtTime(0.0001, context.currentTime + 0.75);
-    gain.connect(context.destination);
+function playDefaultCue() {
+  const context = new AudioContext();
+  const gain = context.createGain();
+  gain.gain.setValueAtTime(0.0001, context.currentTime);
+  gain.gain.exponentialRampToValueAtTime(0.12, context.currentTime + 0.04);
+  gain.gain.exponentialRampToValueAtTime(0.0001, context.currentTime + 0.75);
+  gain.connect(context.destination);
 
-    [523.25, 659.25].forEach((frequency, index) => {
-      const oscillator = context.createOscillator();
-      oscillator.type = "sine";
-      oscillator.frequency.value = frequency;
-      oscillator.connect(gain);
-      oscillator.start(context.currentTime + index * 0.14);
-      oscillator.stop(context.currentTime + 0.8);
-    });
-    setTimeout(() => context.close(), 1_000);
+  [523.25, 659.25].forEach((frequency, index) => {
+    const oscillator = context.createOscillator();
+    oscillator.type = "sine";
+    oscillator.frequency.value = frequency;
+    oscillator.connect(gain);
+    oscillator.start(context.currentTime + index * 0.14);
+    oscillator.stop(context.currentTime + 0.8);
+  });
+  setTimeout(() => context.close(), 1_000);
+}
+
+async function playCue(force = false) {
+  if (!state.settings.soundEnabled && !force) return;
+  try {
+    if (state.cueUrl) {
+      const audio = new Audio(state.cueUrl);
+      audio.volume = 0.9;
+      await audio.play();
+      return;
+    }
+    playDefaultCue();
   } catch {
-    showToast("当前浏览器暂时无法播放提示音");
+    try {
+      playDefaultCue();
+    } catch {
+      showToast("当前浏览器暂时无法播放提示音");
+    }
   }
+}
+
+function renderVoiceCue() {
+  const custom = state.cueRecord;
+  $("#voice-cue-title").textContent = custom ? custom.name : "双音提示";
+  $("#voice-cue-status").textContent = custom
+    ? "提醒时优先播放这段本地点名录音。"
+    : "当前播放 0.8 秒本地双音，不会生成人声。";
+  $("#delete-cue").hidden = !custom;
+}
+
+function setCueRecord(record) {
+  if (state.cueUrl) URL.revokeObjectURL(state.cueUrl);
+  state.cueRecord = record || null;
+  state.cueUrl = record?.blob ? URL.createObjectURL(record.blob) : null;
+  renderVoiceCue();
+}
+
+async function saveCueBlob(blob, name) {
+  if (!(blob instanceof Blob) || !blob.type.startsWith("audio/")) throw new TypeError("请选择音频文件");
+  if (blob.size > 3 * 1024 * 1024) throw new RangeError("点名短音不能超过 3 MB");
+  await audioStore.saveCue(blob, name);
+  setCueRecord(await audioStore.loadCue());
+}
+
+function blobToDataUrl(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
+}
+
+function dataUrlToBlob(dataUrl) {
+  const [header, encoded] = dataUrl.split(",");
+  const type = header.match(/^data:([^;]+);base64$/)?.[1];
+  if (!type?.startsWith("audio/") || !encoded) throw new TypeError("备份中的点名录音无效");
+  const bytes = Uint8Array.from(atob(encoded), (character) => character.charCodeAt(0));
+  return new Blob([bytes], { type });
 }
 
 function setMode(modeId) {
@@ -159,10 +224,58 @@ function renderSettings() {
   $("#monitor-toggle").classList.toggle("active", active);
   $("#monitor-toggle").setAttribute("aria-checked", String(active));
   $("#monitor-subtitle").textContent = active ? "仅分析本窗口的键鼠节奏" : "监控已暂停";
+  $("#sedentary-reminder-enabled").checked = Boolean(state.settings.sedentaryReminderEnabled);
+  $("#sedentary-interval").value = String([45, 60, 90].includes(Number(state.settings.sedentaryIntervalMinutes)) ? state.settings.sedentaryIntervalMinutes : 60);
+  $("#water-reminder-enabled").checked = Boolean(state.settings.waterReminderEnabled);
+  $("#water-interval").value = String([30, 45, 60].includes(Number(state.settings.waterIntervalMinutes)) ? state.settings.waterIntervalMinutes : 45);
+}
+
+function resetWellnessSchedule(now = Date.now()) {
+  state.sedentaryDueAt = state.settings.sedentaryReminderEnabled
+    ? now + Number(state.settings.sedentaryIntervalMinutes) * 60_000
+    : 0;
+  state.waterDueAt = state.settings.waterReminderEnabled
+    ? now + Number(state.settings.waterIntervalMinutes) * 60_000
+    : 0;
+}
+
+function showWellnessReminder(kind) {
+  const content = kind === "sedentary"
+    ? { icon: "起", title: "起来活动一下", copy: "伸展肩颈，走动两分钟再回来。" }
+    : { icon: "水", title: "该喝水了", copy: "喝几口水，再继续手上的事。" };
+  state.wellnessKind = kind;
+  $("#wellness-icon").textContent = content.icon;
+  $("#wellness-title").textContent = content.title;
+  $("#wellness-copy").textContent = content.copy;
+  $("#wellness-reminder").hidden = false;
+}
+
+function acknowledgeWellnessReminder(now = Date.now()) {
+  const kind = state.wellnessKind;
+  $("#wellness-reminder").hidden = true;
+  state.wellnessKind = null;
+  if (kind === "sedentary") state.sedentaryDueAt = now + Number(state.settings.sedentaryIntervalMinutes) * 60_000;
+  if (kind === "water") state.waterDueAt = now + Number(state.settings.waterIntervalMinutes) * 60_000;
+}
+
+function checkWellnessReminders(now = Date.now()) {
+  if (state.wellnessKind || state.settings.mode === "quiet" || policy.snapshot(now).state !== PolicyState.MONITORING) return;
+  if (state.sedentaryDueAt && now >= state.sedentaryDueAt) {
+    showWellnessReminder("sedentary");
+  } else if (state.waterDueAt && now >= state.waterDueAt) {
+    showWellnessReminder("water");
+  }
 }
 
 function renderTasks() {
-  $("#task-count").textContent = String(state.tasks.length);
+  const incompleteCount = state.tasks.filter((task) => !task.completed).length;
+  $("#task-count").textContent = incompleteCount + " / " + state.tasks.length;
+  const projects = [...new Set(state.tasks.map((task) => normalizeProjectName(task.project)))];
+  $("#project-options").replaceChildren(...projects.map((project) => {
+    const option = document.createElement("option");
+    option.value = project;
+    return option;
+  }));
   const list = $("#task-list");
   list.replaceChildren();
 
@@ -173,43 +286,58 @@ function renderTasks() {
     list.append(empty);
   }
 
-  for (const task of state.tasks) {
-    const item = document.createElement("div");
-    item.className = `task-item${task.current ? " current" : ""}`;
-    const radio = document.createElement("button");
-    radio.className = "task-radio";
-    radio.type = "button";
-    radio.ariaLabel = `设为当前任务：${task.title}`;
-    radio.addEventListener("click", () => saveTasks(state.tasks.map((entry) => ({ ...entry, current: entry.id === task.id }))));
+  for (const group of groupTasksByProject(state.tasks)) {
+    const projectSection = document.createElement("section");
+    projectSection.className = "task-project-group";
+    const projectHeading = document.createElement("div");
+    projectHeading.className = "task-project-heading";
+    const projectTitle = document.createElement("h3");
+    projectTitle.textContent = group.project;
+    const projectProgress = document.createElement("span");
+    projectProgress.textContent = group.completedCount + " / " + group.items.length + " 已完成";
+    projectHeading.append(projectTitle, projectProgress);
+    projectSection.append(projectHeading);
 
-    const copy = document.createElement("div");
-    copy.className = "task-copy";
-    const title = document.createElement("strong");
-    title.textContent = task.title;
-    const next = document.createElement("span");
-    next.textContent = task.nextAction || "尚未填写下一步动作";
-    copy.append(title, next);
+    for (const task of group.items) {
+      const item = document.createElement("div");
+      item.className = "task-item" + (task.current ? " current" : "") + (task.completed ? " completed" : "");
+      const radio = document.createElement("button");
+      radio.className = "task-radio";
+      radio.type = "button";
+      radio.disabled = Boolean(task.completed);
+      radio.ariaLabel = "设为当前任务：" + task.title;
+      radio.addEventListener("click", () => saveTasks(state.tasks.map((entry) => ({ ...entry, current: entry.id === task.id }))));
 
-    const actions = document.createElement("div");
-    actions.className = "task-actions";
-    const complete = document.createElement("button");
-    complete.type = "button";
-    complete.textContent = "✓";
-    complete.title = "完成任务";
-    complete.addEventListener("click", () => {
-      const remaining = state.tasks.filter((entry) => entry.id !== task.id);
-      if (task.current && remaining.length) remaining[0] = { ...remaining[0], current: true };
-      saveTasks(remaining);
-      showToast("任务已完成");
-    });
-    const remove = document.createElement("button");
-    remove.type = "button";
-    remove.textContent = "×";
-    remove.title = "删除任务";
-    remove.addEventListener("click", () => saveTasks(state.tasks.filter((entry) => entry.id !== task.id)));
-    actions.append(complete, remove);
-    item.append(radio, copy, actions);
-    list.append(item);
+      const copy = document.createElement("div");
+      copy.className = "task-copy";
+      const title = document.createElement("strong");
+      title.textContent = task.title;
+      const next = document.createElement("span");
+      next.textContent = task.nextAction || "尚未填写下一步动作";
+      copy.append(title, next);
+
+      const actions = document.createElement("div");
+      actions.className = "task-actions";
+      const complete = document.createElement("button");
+      complete.type = "button";
+      complete.textContent = task.completed ? "↺" : "✓";
+      complete.title = task.completed ? "恢复事项" : "完成事项";
+      complete.addEventListener("click", () => {
+        saveTasks(state.tasks.map((entry) => entry.id === task.id
+          ? { ...entry, completed: !entry.completed, current: entry.completed ? entry.current : false }
+          : entry));
+        showToast(task.completed ? "事项已恢复" : "事项已完成");
+      });
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.textContent = "×";
+      remove.title = "删除事项";
+      remove.addEventListener("click", () => saveTasks(state.tasks.filter((entry) => entry.id !== task.id)));
+      actions.append(complete, remove);
+      item.append(radio, copy, actions);
+      projectSection.append(item);
+    }
+    list.append(projectSection);
   }
 
   const slot = $("#current-task-slot");
@@ -223,7 +351,7 @@ function renderTasks() {
     slot.replaceChildren();
     const status = document.createElement("span");
     status.className = "current-task-status";
-    status.textContent = "正在聚焦";
+    status.textContent = normalizeProjectName(activeTask.project) + " · 正在聚焦";
     const title = document.createElement("h3");
     title.textContent = activeTask.title;
     const copy = document.createElement("p");
@@ -245,7 +373,7 @@ function renderExtensions() {
     { icon: "✦", name: "本地任务提问", copy: "无需模型，根据当前任务生成短问题。", status: "已启用" },
     { icon: "▣", name: "本地数据仓", copy: "保存模式、称呼和任务，不保存原始输入。", status: "已启用" },
     { icon: "◉", name: "Ollama", copy: "连接本地模型，生成更贴近任务的问题。", status: "待连接", planned: true },
-    { icon: "♫", name: "真人短录音", copy: "用熟悉的声音完成第一声点名。", status: "桌面端", planned: true },
+    { icon: "♫", name: "本地点名录音", copy: "录下或导入熟悉的短音，只保存在本机。", status: "已启用" },
     { icon: "↻", name: "任务连接器", copy: "从日历或任务工具同步近期事项。", status: "待连接", planned: true }
   ];
   $("#extension-grid").replaceChildren(...cards.map((item) => {
@@ -275,22 +403,47 @@ function renderStatus() {
   const { estimate, currentFeatures } = state;
   const riskPercent = Math.round(estimate.risk * 100);
   const calibration = Math.round(estimator.calibrationProgress * 100);
+  const possibleAway = currentFeatures.idleMs !== null && currentFeatures.idleMs >= 90_000;
   const descriptions = {
     "insufficient-data": ["数据不足", "继续自然工作。输入事件足够后，醒点才会评估节奏。"],
+    "possible-away": ["可能离开座位", "长时间没有输入。仅靠键鼠无法判断你是暂离、阅读还是困倦，因此不会自动提醒。"],
     calibrating: ["正在建立基线", "继续正常工作，采集足够的节奏数据后会形成个人基线。"],
     stable: ["节奏稳定", "当前节奏接近你的个人基线，无需打扰。"],
     elevated: ["节奏有些下降", estimate.reasons?.join("，") || "连续观察后再决定是否提醒。"]
   };
-  const [title, description] = descriptions[estimate.status] || descriptions["insufficient-data"];
+  const statusKey = possibleAway ? "possible-away" : estimate.status;
+  const [title, description] = descriptions[statusKey] || descriptions["insufficient-data"];
   $("#status-title").textContent = state.settings.monitoring ? title : "监控已暂停";
   $("#status-description").textContent = state.settings.monitoring ? description : "恢复后重新分析键鼠节奏。";
-  $("#status-score").textContent = estimate.status === "insufficient-data" || estimate.status === "calibrating" ? "--" : String(riskPercent);
+  $("#status-score").textContent = ["insufficient-data", "calibrating", "possible-away"].includes(statusKey) ? "--" : String(riskPercent);
   $("#status-ring").style.setProperty("--progress", `${Math.max(4, riskPercent * 3.6)}deg`);
   $("#calibration-value").textContent = `${calibration}%`;
   $("#calibration-progress").style.width = `${calibration}%`;
   $("#metric-events").textContent = String(currentFeatures.eventCount);
   $("#metric-confidence").textContent = `${Math.round(estimate.confidence * 100)}%`;
   $("#metric-session").textContent = formatRemaining(Date.now() - state.sessionStartedAt);
+}
+
+function renderSignalDetails() {
+  const snapshot = state.currentFeatures;
+  $("#signal-key-rate").textContent = Math.round(snapshot.keyRate) + " 次/分";
+  $("#signal-mouse-rate").textContent = Math.round(snapshot.mouseRate) + " 次/分";
+  $("#signal-action-rate").textContent = Math.round(snapshot.clickRate) + " / " + Math.round(snapshot.scrollRate);
+  $("#signal-idle").textContent = snapshot.idleMs === null
+    ? "尚无输入"
+    : snapshot.idleMs < 1_000
+      ? "刚刚"
+      : formatRemaining(snapshot.idleMs);
+  const remaining = Math.max(0, features.minimumEvents - snapshot.eventCount);
+  $("#signal-note").textContent = remaining
+    ? "最近一分钟还需 " + remaining + " 个事件才能评估；频率每秒刷新。"
+    : "输入量已满足评估条件；风险状态每 5 秒更新。";
+}
+
+function refreshLiveSnapshot() {
+  state.currentFeatures = features.snapshot(performance.now());
+  renderSignalDetails();
+  renderStatus();
 }
 
 function renderPolicy(now = Date.now()) {
@@ -351,6 +504,7 @@ function evaluateWindow() {
     policy.observe(state.estimate);
   }
   renderStatus();
+  renderSignalDetails();
   renderRhythm();
   renderPolicy();
 }
@@ -361,9 +515,90 @@ function updateClock() {
   $("#clock-date").textContent = now.toLocaleDateString("zh-CN", { month: "short", day: "numeric", weekday: "short" });
   const hour = now.getHours();
   $("#greeting").textContent = hour < 6 ? "夜深了" : hour < 11 ? "早上好" : hour < 14 ? "中午好" : hour < 19 ? "下午好" : "晚上好";
-  renderStatus();
+  refreshLiveSnapshot();
   policy.tick(Date.now());
   renderPolicy(Date.now());
+  checkWellnessReminders(Date.now());
+}
+
+function finishRecordingUi() {
+  clearTimeout(state.recordingTimer);
+  state.recordingTimer = null;
+  state.recordingStream?.getTracks().forEach((track) => track.stop());
+  state.recordingStream = null;
+  state.recorder = null;
+  $(".voice-card").classList.remove("recording");
+  $("#record-cue").textContent = "录下点名";
+}
+
+async function startCueRecording() {
+  if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder !== "function") {
+    showToast("当前浏览器不支持麦克风录音，可改为导入短音");
+    return;
+  }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const recorder = new MediaRecorder(stream);
+    const chunks = [];
+    state.recordingStream = stream;
+    state.recorder = recorder;
+    recorder.addEventListener("dataavailable", (event) => {
+      if (event.data.size) chunks.push(event.data);
+    });
+    recorder.addEventListener("stop", async () => {
+      try {
+        const blob = new Blob(chunks, { type: recorder.mimeType || "audio/webm" });
+        if (blob.size) {
+          await saveCueBlob(blob, "我的点名录音");
+          showToast("点名录音已保存在本机");
+        }
+      } catch (error) {
+        showToast(error.message || "录音保存失败");
+      } finally {
+        finishRecordingUi();
+      }
+    });
+    recorder.start();
+    $(".voice-card").classList.add("recording");
+    $("#record-cue").textContent = "完成录音";
+    state.recordingTimer = setTimeout(() => {
+      if (recorder.state === "recording") recorder.stop();
+    }, 6_000);
+  } catch {
+    finishRecordingUi();
+    showToast("未获得麦克风权限，可改为导入短音");
+  }
+}
+
+async function exportLocalBackup() {
+  const backup = store.createBackup();
+  if (state.cueRecord?.blob) {
+    backup.customCue = {
+      name: state.cueRecord.name,
+      dataUrl: await blobToDataUrl(state.cueRecord.blob)
+    };
+  }
+  const blob = new Blob([JSON.stringify(backup, null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = "wakecue-backup-" + new Date().toISOString().slice(0, 10) + ".json";
+  anchor.click();
+  URL.revokeObjectURL(url);
+  showToast("本地备份已导出");
+}
+
+async function restoreLocalBackup(file) {
+  const backup = JSON.parse(await file.text());
+  const cueBlob = backup.customCue?.dataUrl ? dataUrlToBlob(backup.customCue.dataUrl) : null;
+  if (cueBlob?.size > 3 * 1024 * 1024) throw new RangeError("备份中的点名录音过大");
+  store.restoreBackup(backup);
+  if (cueBlob) {
+    await saveCueBlob(cueBlob, backup.customCue.name || "备份点名录音");
+  } else {
+    await audioStore.clearCue();
+  }
+  window.location.reload();
 }
 
 $$('[data-view-target]').forEach((button) => button.addEventListener("click", () => setView(button.dataset.viewTarget)));
@@ -395,16 +630,43 @@ $("#nudge-more").addEventListener("click", () => {
   choice.hidden = !choice.hidden;
 });
 
+$("#signal-toggle").addEventListener("click", () => {
+  const panel = $("#signal-panel");
+  panel.hidden = !panel.hidden;
+  $("#signal-toggle").setAttribute("aria-expanded", String(!panel.hidden));
+});
+
 $$('[data-response]').forEach((button) => button.addEventListener("click", () => handleResponse(button.dataset.response)));
 $("#resume-monitoring").addEventListener("click", () => { policy.respond("resume"); renderPolicy(); showToast("已恢复清醒监控"); });
-$("#preview-sound").addEventListener("click", playCue);
+$("#preview-sound").addEventListener("click", () => playCue(true));
+$("#record-cue").addEventListener("click", () => {
+  if (state.recorder?.state === "recording") state.recorder.stop();
+  else startCueRecording();
+});
+$("#import-cue").addEventListener("change", async (event) => {
+  const file = event.target.files?.[0];
+  if (!file) return;
+  try {
+    await saveCueBlob(file, file.name);
+    showToast("点名短音已保存在本机");
+  } catch (error) {
+    showToast(error.message || "短音导入失败");
+  }
+  event.target.value = "";
+});
+$("#delete-cue").addEventListener("click", async () => {
+  await audioStore.clearCue();
+  setCueRecord(null);
+  showToast("已恢复本地双音");
+});
 
 $("#task-form").addEventListener("submit", (event) => {
   event.preventDefault();
+  const project = normalizeProjectName($("#task-project").value);
   const title = $("#task-title").value.trim();
   const nextAction = $("#task-next-action").value.trim();
   if (!title) return;
-  const task = { id: crypto.randomUUID(), title, nextAction, current: !currentTask(), createdAt: Date.now() };
+  const task = { id: crypto.randomUUID(), project, title, nextAction, completed: false, current: !currentTask(), createdAt: Date.now() };
   saveTasks([task, ...state.tasks]);
   event.currentTarget.reset();
   showToast(task.current ? "已设为当前任务" : "任务已添加");
@@ -429,6 +691,22 @@ $("#alert-settings-form").addEventListener("submit", (event) => {
   showToast("提醒节奏已保存");
 });
 
+$("#wellness-settings-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  saveSettings({
+    sedentaryReminderEnabled: $("#sedentary-reminder-enabled").checked,
+    sedentaryIntervalMinutes: Number($("#sedentary-interval").value),
+    waterReminderEnabled: $("#water-reminder-enabled").checked,
+    waterIntervalMinutes: Number($("#water-interval").value)
+  });
+  resetWellnessSchedule();
+  showToast("生活提醒已保存");
+});
+$("#test-wellness-reminder").addEventListener("click", () => {
+  showWellnessReminder($("#sedentary-reminder-enabled").checked ? "sedentary" : "water");
+});
+$("#ack-wellness-reminder").addEventListener("click", () => acknowledgeWellnessReminder());
+
 $("#wake-form").addEventListener("submit", (event) => {
   event.preventDefault();
   const answer = $("#wake-answer").value.trim();
@@ -441,9 +719,23 @@ $("#wake-form").addEventListener("submit", (event) => {
   showToast("两分钟，只做这一步");
 });
 
-$("#clear-local-data").addEventListener("click", () => {
-  if (!window.confirm("清空称呼、设置和任务，并重新开始基线校准？")) return;
+$("#export-local-data").addEventListener("click", () => exportLocalBackup().catch(() => showToast("备份导出失败")));
+$("#import-local-data").addEventListener("change", async (event) => {
+  const file = event.target.files?.[0];
+  if (!file) return;
+  if (!window.confirm("使用备份覆盖当前本地设置、项目和点名录音？")) return;
+  try {
+    await restoreLocalBackup(file);
+  } catch {
+    showToast("备份文件无效或已损坏");
+  }
+  event.target.value = "";
+});
+
+$("#clear-local-data").addEventListener("click", async () => {
+  if (!window.confirm("清空称呼、设置、任务和点名录音，并重新开始基线校准？")) return;
   store.clear();
+  await audioStore.clearCue();
   window.location.reload();
 });
 
@@ -458,6 +750,9 @@ renderRhythm();
 renderStatus();
 renderPolicy();
 updateClock();
+renderVoiceCue();
+resetWellnessSchedule();
+audioStore.loadCue().then(setCueRecord).catch(() => showToast("点名录音读取失败"));
 
 setInterval(updateClock, 1_000);
-setInterval(evaluateWindow, 10_000);
+setInterval(evaluateWindow, 5_000);
