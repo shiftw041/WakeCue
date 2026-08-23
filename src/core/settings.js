@@ -32,6 +32,7 @@ export const defaultSettings = Object.freeze({
   soundEnabled: true,
   nudgeTimeoutSeconds: 5,
   noResponseAction: "escalate",
+  awayTimeoutMinutes: 5,
   sedentaryReminderEnabled: false,
   sedentaryIntervalMinutes: 60,
   waterReminderEnabled: false,

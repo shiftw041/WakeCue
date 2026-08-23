@@ -1,9 +1,11 @@
 import { BrowserInputAdapter } from "./adapters/browser-input.js";
 import { AudioStore } from "./adapters/audio-store.js";
 import { LocalStore } from "./adapters/local-store.js";
+import { VisionLab } from "./adapters/vision-lab.js";
 import { AlertnessEstimator } from "./core/estimator.js";
 import { FeatureWindow } from "./core/features.js";
 import { InterventionPolicy, PolicyState } from "./core/policy.js";
+import { isPossiblyAway, normalizeAwayTimeoutMinutes } from "./core/presence.js";
 import { MODES } from "./core/settings.js";
 import { ensureCurrentTask, groupTasksByProject, normalizeProjectName } from "./core/tasks.js";
 import { PluginRegistry } from "./plugins/registry.js";
@@ -17,6 +19,11 @@ const registry = new PluginRegistry();
 const features = new FeatureWindow();
 const estimator = new AlertnessEstimator();
 const input = new BrowserInputAdapter(window);
+const visionLab = new VisionLab({
+  video: $("#vision-preview"),
+  onUpdate: renderVisionLabUpdate,
+  onFinish: renderVisionLabSummary
+});
 const initialSettings = store.loadSettings();
 const policy = new InterventionPolicy({
   nudgeTimeoutMs: initialSettings.nudgeTimeoutSeconds * 1_000,
@@ -39,6 +46,10 @@ const state = {
   recorder: null,
   recordingStream: null,
   recordingTimer: null,
+  recordingAudioContext: null,
+  recordingAnimation: null,
+  recordingPeak: 0,
+  cueDiagnostic: "",
   wellnessKind: null,
   sedentaryDueAt: 0,
   waterDueAt: 0
@@ -89,8 +100,9 @@ function showToast(message) {
   state.toastTimer = setTimeout(() => { toast.hidden = true; }, 2_400);
 }
 
-function playDefaultCue() {
+async function playDefaultCue() {
   const context = new AudioContext();
+  await context.resume();
   const gain = context.createGain();
   gain.gain.setValueAtTime(0.0001, context.currentTime);
   gain.gain.exponentialRampToValueAtTime(0.12, context.currentTime + 0.04);
@@ -112,42 +124,60 @@ async function playCue(force = false) {
   if (!state.settings.soundEnabled && !force) return;
   try {
     if (state.cueUrl) {
-      const audio = new Audio(state.cueUrl);
+      const audio = $("#cue-audio");
+      audio.currentTime = 0;
       audio.volume = 0.9;
       await audio.play();
       return;
     }
-    playDefaultCue();
-  } catch {
-    try {
-      playDefaultCue();
-    } catch {
-      showToast("当前浏览器暂时无法播放提示音");
-    }
+    await playDefaultCue();
+    state.cueDiagnostic = "双音提示正在播放。";
+    renderVoiceCue();
+  } catch (error) {
+    state.cueDiagnostic = state.cueRecord
+      ? "这段录音无法播放。请确认系统输出设备和音量，或重新录制。"
+      : "双音提示无法播放。请确认系统输出设备和浏览器音量。";
+    renderVoiceCue();
+    showToast(error?.name === "NotAllowedError" ? "浏览器阻止了声音播放，请再点一次试听" : "提示音播放失败");
   }
+}
+
+function formatAudioSize(bytes) {
+  return bytes < 1024 ? `${bytes} B` : `${Math.max(0.1, bytes / 1024).toFixed(1)} KB`;
 }
 
 function renderVoiceCue() {
   const custom = state.cueRecord;
   $("#voice-cue-title").textContent = custom ? custom.name : "双音提示";
   $("#voice-cue-status").textContent = custom
-    ? "提醒时优先播放这段本地点名录音。"
+    ? `${formatAudioSize(custom.size || custom.blob.size)} · 已写入并从本地存储回读。`
     : "当前播放 0.8 秒本地双音，不会生成人声。";
+  $("#voice-cue-diagnostic").textContent = state.cueDiagnostic || (custom
+    ? "点击试听，播放器会直接播放当前保存的录音。"
+    : "点击试听检查当前设备的声音输出。");
   $("#delete-cue").hidden = !custom;
+  $("#cue-audio").hidden = !custom;
 }
 
 function setCueRecord(record) {
+  const audio = $("#cue-audio");
+  audio.pause();
   if (state.cueUrl) URL.revokeObjectURL(state.cueUrl);
   state.cueRecord = record || null;
   state.cueUrl = record?.blob ? URL.createObjectURL(record.blob) : null;
+  if (state.cueUrl) audio.src = state.cueUrl;
+  else audio.removeAttribute("src");
+  audio.load();
   renderVoiceCue();
 }
 
 async function saveCueBlob(blob, name) {
   if (!(blob instanceof Blob) || !blob.type.startsWith("audio/")) throw new TypeError("请选择音频文件");
   if (blob.size > 3 * 1024 * 1024) throw new RangeError("点名短音不能超过 3 MB");
-  await audioStore.saveCue(blob, name);
-  setCueRecord(await audioStore.loadCue());
+  const stored = await audioStore.saveCue(blob, name);
+  setCueRecord(stored);
+  state.cueDiagnostic = "保存校验完成。点击试听检查声音。";
+  renderVoiceCue();
 }
 
 function blobToDataUrl(blob) {
@@ -212,6 +242,7 @@ function renderSettings() {
     : "escalate";
   $("#nudge-timeout").value = String([3, 5, 8].includes(timeout) ? timeout : 5);
   $("#no-response-action").value = noResponseAction;
+  $("#away-timeout").value = String(normalizeAwayTimeoutMinutes(state.settings.awayTimeoutMinutes));
   $("#flow-timeout-copy").textContent = $("#nudge-timeout").value + " 秒内确认自己还在";
   const noResponseCopy = {
     escalate: ["任务复位", "未响应时唤回当前任务"],
@@ -384,6 +415,68 @@ function renderExtensions() {
   }));
 }
 
+function renderVisionLabUpdate(result) {
+  const button = $("#start-vision-test");
+  if (["loading", "permission", "initializing"].includes(result.phase)) {
+    button.disabled = true;
+    const stateCopy = {
+      loading: ["正在加载运行库", "正在加载本地视觉运行库。"],
+      permission: ["等待摄像头权限", "请在浏览器权限提示中允许使用摄像头。"],
+      initializing: ["正在初始化模型", "摄像头已连接，正在初始化本地模型。"]
+    }[result.phase];
+    button.textContent = stateCopy[0];
+    $("#vision-status").textContent = stateCopy[1];
+    return;
+  }
+
+  button.disabled = false;
+  button.textContent = "结束测试";
+  $("#vision-face").textContent = result.facePresent === undefined ? "正在启动" : result.facePresent ? "已检测" : "未检测";
+  $("#vision-blinks").textContent = result.blinkCount === undefined ? "0 次" : `${result.blinkCount} 次`;
+  $("#vision-inference").textContent = result.averageInferenceMs === undefined ? "--" : `${result.averageInferenceMs.toFixed(1)} ms`;
+  $("#vision-load").textContent = result.estimatedMainThreadShare === undefined ? "--" : `${result.estimatedMainThreadShare.toFixed(1)}%`;
+  $("#vision-status").textContent = result.leftBlink === undefined
+    ? `剩余 ${result.remainingSeconds} 秒。请正对摄像头并自然眨眼。`
+    : `剩余 ${result.remainingSeconds} 秒 · 左眼 ${result.leftBlink.toFixed(2)} · 右眼 ${result.rightBlink.toFixed(2)}`;
+}
+
+function renderVisionLabSummary(summary) {
+  const button = $("#start-vision-test");
+  button.disabled = false;
+  button.textContent = "开始 30 秒测试";
+  if (summary.reason === "permission") {
+    $("#vision-status").textContent = "摄像头权限未开启，测试没有运行。";
+    return;
+  }
+  if (summary.reason === "permission-timeout") {
+    $("#vision-status").textContent = "15 秒内没有确认摄像头权限，测试已安全结束。";
+    return;
+  }
+  if (summary.reason === "model-timeout") {
+    $("#vision-status").textContent = "本地模型初始化超时，当前环境暂不适合运行这项实验。";
+    return;
+  }
+  if (summary.reason === "unavailable") {
+    $("#vision-status").textContent = "视觉模型或摄像头启动失败，请检查设备后重试。";
+    return;
+  }
+  if (!summary.sampleCount) {
+    $("#vision-status").textContent = "测试已结束，没有产生有效样本。";
+    return;
+  }
+
+  $("#vision-face").textContent = `${Math.round(summary.facePresenceRatio * 100)}% 样本`;
+  $("#vision-blinks").textContent = `${summary.blinkCount} 次`;
+  $("#vision-inference").textContent = `${summary.averageInferenceMs.toFixed(1)} ms`;
+  $("#vision-load").textContent = `${summary.estimatedMainThreadShare.toFixed(1)}%`;
+  const recommendation = summary.averageInferenceMs <= 45
+    ? "当前设备适合每秒 3 次的低频聚合测试。"
+    : summary.averageInferenceMs <= 100
+      ? "当前设备可以运行，正式接入时应降到每秒 2 次并放入 Worker。"
+      : "当前设备负载偏高，建议只检测人脸存在或保持视觉功能关闭。";
+  $("#vision-status").textContent = `${summary.reason === "complete" ? "30 秒测试完成。" : "测试已提前结束。"}${recommendation}`;
+}
+
 function renderRhythm() {
   $("#rhythm-bars").replaceChildren(...state.rhythm.map((sample) => {
     const group = document.createElement("div");
@@ -403,10 +496,10 @@ function renderStatus() {
   const { estimate, currentFeatures } = state;
   const riskPercent = Math.round(estimate.risk * 100);
   const calibration = Math.round(estimator.calibrationProgress * 100);
-  const possibleAway = currentFeatures.idleMs !== null && currentFeatures.idleMs >= 90_000;
+  const possibleAway = isPossiblyAway(currentFeatures.idleMs, state.settings.awayTimeoutMinutes);
   const descriptions = {
     "insufficient-data": ["数据不足", "继续自然工作。输入事件足够后，醒点才会评估节奏。"],
-    "possible-away": ["可能离开座位", "长时间没有输入。仅靠键鼠无法判断你是暂离、阅读还是困倦，因此不会自动提醒。"],
+    "possible-away": ["可能离开座位", `${normalizeAwayTimeoutMinutes(state.settings.awayTimeoutMinutes)} 分钟没有输入。仅靠键鼠无法判断你是暂离、阅读还是困倦，因此不会自动提醒。`],
     calibrating: ["正在建立基线", "继续正常工作，采集足够的节奏数据后会形成个人基线。"],
     stable: ["节奏稳定", "当前节奏接近你的个人基线，无需打扰。"],
     elevated: ["节奏有些下降", estimate.reasons?.join("，") || "连续观察后再决定是否提醒。"]
@@ -524,11 +617,49 @@ function updateClock() {
 function finishRecordingUi() {
   clearTimeout(state.recordingTimer);
   state.recordingTimer = null;
+  if (state.recordingAnimation) cancelAnimationFrame(state.recordingAnimation);
+  state.recordingAnimation = null;
+  state.recordingAudioContext?.close().catch(() => {});
+  state.recordingAudioContext = null;
   state.recordingStream?.getTracks().forEach((track) => track.stop());
   state.recordingStream = null;
   state.recorder = null;
   $(".voice-card").classList.remove("recording");
   $("#record-cue").textContent = "录下点名";
+}
+
+async function startRecordingMeter(stream) {
+  const context = new AudioContext();
+  await context.resume();
+  const analyser = context.createAnalyser();
+  analyser.fftSize = 1024;
+  analyser.smoothingTimeConstant = 0.65;
+  context.createMediaStreamSource(stream).connect(analyser);
+  const samples = new Float32Array(analyser.fftSize);
+  const row = $("#recording-level-row");
+  const bar = $("#recording-level");
+  const copy = $("#recording-level-copy");
+  state.recordingAudioContext = context;
+  state.recordingPeak = 0;
+  row.hidden = false;
+
+  const update = () => {
+    analyser.getFloatTimeDomainData(samples);
+    let energy = 0;
+    for (const sample of samples) energy += sample * sample;
+    const level = Math.sqrt(energy / samples.length);
+    state.recordingPeak = Math.max(state.recordingPeak, level);
+    bar.style.width = `${Math.min(100, Math.max(2, level * 550))}%`;
+    copy.textContent = level >= 0.015 ? "检测到声音" : "等待声音";
+    state.recordingAnimation = requestAnimationFrame(update);
+  };
+  update();
+}
+
+function preferredRecordingType() {
+  if (typeof MediaRecorder?.isTypeSupported !== "function") return "";
+  return ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"]
+    .find((type) => MediaRecorder.isTypeSupported(type)) || "";
 }
 
 async function startCueRecording() {
@@ -537,11 +668,22 @@ async function startCueRecording() {
     return;
   }
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    const recorder = new MediaRecorder(stream);
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        channelCount: 1,
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true
+      }
+    });
+    const recordingType = preferredRecordingType();
+    const recorder = recordingType ? new MediaRecorder(stream, { mimeType: recordingType }) : new MediaRecorder(stream);
     const chunks = [];
     state.recordingStream = stream;
     state.recorder = recorder;
+    state.cueDiagnostic = "正在录音，请清楚地说出点名称呼。";
+    renderVoiceCue();
+    await startRecordingMeter(stream);
     recorder.addEventListener("dataavailable", (event) => {
       if (event.data.size) chunks.push(event.data);
     });
@@ -549,10 +691,21 @@ async function startCueRecording() {
       try {
         const blob = new Blob(chunks, { type: recorder.mimeType || "audio/webm" });
         if (blob.size) {
-          await saveCueBlob(blob, "我的点名录音");
-          showToast("点名录音已保存在本机");
+          const inputWasClear = state.recordingPeak >= 0.015;
+          if (inputWasClear) await saveCueBlob(blob, "我的点名录音");
+          state.cueDiagnostic = inputWasClear
+            ? "已检测到声音并完成本地保存校验。现在可以试听。"
+            : "没有检测到清晰声音，本次录音未保存。请检查麦克风后重试。";
+          $("#recording-level-copy").textContent = inputWasClear ? "声音输入正常" : "声音过小";
+          renderVoiceCue();
+          showToast(inputWasClear ? "录音已保存，可以试听" : "没有录到清晰声音，原录音保持不变");
+        } else {
+          state.cueDiagnostic = "没有收到录音数据，请检查麦克风权限后重试。";
+          renderVoiceCue();
         }
       } catch (error) {
+        state.cueDiagnostic = "录音保存失败，请重新录制或导入短音。";
+        renderVoiceCue();
         showToast(error.message || "录音保存失败");
       } finally {
         finishRecordingUi();
@@ -564,9 +717,13 @@ async function startCueRecording() {
     state.recordingTimer = setTimeout(() => {
       if (recorder.state === "recording") recorder.stop();
     }, 6_000);
-  } catch {
+  } catch (error) {
     finishRecordingUi();
-    showToast("未获得麦克风权限，可改为导入短音");
+    state.cueDiagnostic = error?.name === "NotAllowedError"
+      ? "麦克风权限未开启。请允许此页面使用麦克风，或导入短音。"
+      : "麦克风启动失败，请检查设备连接或改为导入短音。";
+    renderVoiceCue();
+    showToast(error?.name === "NotAllowedError" ? "未获得麦克风权限" : "麦克风启动失败");
   }
 }
 
@@ -636,9 +793,27 @@ $("#signal-toggle").addEventListener("click", () => {
   $("#signal-toggle").setAttribute("aria-expanded", String(!panel.hidden));
 });
 
+$("#start-vision-test").addEventListener("click", () => {
+  if (visionLab.running) visionLab.stop("stopped");
+  else visionLab.start();
+});
+
 $$('[data-response]').forEach((button) => button.addEventListener("click", () => handleResponse(button.dataset.response)));
 $("#resume-monitoring").addEventListener("click", () => { policy.respond("resume"); renderPolicy(); showToast("已恢复清醒监控"); });
 $("#preview-sound").addEventListener("click", () => playCue(true));
+$("#cue-audio").addEventListener("play", () => {
+  state.cueDiagnostic = "正在播放当前保存的点名录音。";
+  renderVoiceCue();
+});
+$("#cue-audio").addEventListener("ended", () => {
+  state.cueDiagnostic = "播放完成。";
+  renderVoiceCue();
+});
+$("#cue-audio").addEventListener("error", () => {
+  if (!state.cueUrl) return;
+  state.cueDiagnostic = "浏览器无法解码这段录音，请重新录制或换一种音频格式。";
+  renderVoiceCue();
+});
 $("#record-cue").addEventListener("click", () => {
   if (state.recorder?.state === "recording") state.recorder.stop();
   else startCueRecording();
@@ -686,7 +861,8 @@ $("#alert-settings-form").addEventListener("submit", (event) => {
   event.preventDefault();
   saveSettings({
     nudgeTimeoutSeconds: Number($("#nudge-timeout").value),
-    noResponseAction: $("#no-response-action").value
+    noResponseAction: $("#no-response-action").value,
+    awayTimeoutMinutes: normalizeAwayTimeoutMinutes($("#away-timeout").value)
   });
   showToast("提醒节奏已保存");
 });

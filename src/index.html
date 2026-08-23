@@ -7,6 +7,7 @@
     <title>醒点 WakeCue</title>
     <link rel="icon" href="/src/assets/logo.svg" />
     <link rel="stylesheet" href="/src/styles.css" />
+    <script type="importmap">{"imports":{"@mediapipe/tasks-vision":"/vendor/mediapipe/vision_bundle.mjs"}}</script>
   </head>
   <body>
     <div class="app-shell">
@@ -173,6 +174,14 @@
                   <option value="dnd">免打扰 30 分钟</option>
                 </select>
               </label>
+              <label>多久无输入视为可能离座
+                <select id="away-timeout">
+                  <option value="3">3 分钟</option>
+                  <option value="5">5 分钟</option>
+                  <option value="10">10 分钟</option>
+                  <option value="15">15 分钟</option>
+                </select>
+              </label>
               <button class="primary-button" type="submit">保存提醒节奏</button>
             </form>
           </article>
@@ -236,13 +245,18 @@
               <div class="card-heading"><div><span class="card-kicker">点名声音</span><h2 id="voice-cue-title">双音提示</h2></div><span class="alpha-badge">Alpha</span></div>
               <div class="waveform" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
               <p id="voice-cue-status">当前播放 0.8 秒本地双音，不会生成人声。</p>
+              <audio id="cue-audio" controls preload="metadata" hidden></audio>
+              <div class="recording-level" id="recording-level-row" hidden>
+                <span>麦克风输入</span><i><b id="recording-level"></b></i><em id="recording-level-copy">等待声音</em>
+              </div>
+              <p class="voice-diagnostic" id="voice-cue-diagnostic" aria-live="polite">点击试听检查当前设备的声音输出。</p>
               <div class="voice-actions">
                 <button class="secondary-button" id="preview-sound" type="button">试听</button>
                 <button class="secondary-button" id="record-cue" type="button">录下点名</button>
                 <label class="file-button">导入短音<input id="import-cue" type="file" accept="audio/*" hidden /></label>
                 <button class="text-button" id="delete-cue" type="button" hidden>恢复双音</button>
               </div>
-              <small class="voice-privacy">直接录音最长 6 秒，导入文件不超过 3 MB；提醒时优先播放你的本地录音。</small>
+              <small class="voice-privacy">直接录音最长 6 秒，导入文件不超过 3 MB。录音保存在本机，保存后立即回读校验。</small>
             </article>
           </div>
         </section>
@@ -250,8 +264,8 @@
         <section class="view" data-view="privacy" hidden>
           <div class="page-heading"><div><p class="eyebrow">透明、克制、可删除</p><h1>你的工作内容不属于醒点</h1><p>风险判断只使用事件时间和运动统计。</p></div></div>
           <div class="privacy-grid">
-            <article class="card privacy-card safe"><span>✓</span><h2>会处理</h2><ul><li>键盘与鼠标事件类型</li><li>事件时间与相对位移</li><li>一分钟内的聚合节奏</li><li>你主动添加的近期任务</li></ul></article>
-            <article class="card privacy-card blocked"><span>×</span><h2>不会采集</h2><ul><li>按键字符与输入内容</li><li>屏幕、摄像头与剪贴板</li><li>窗口标题、网址与文件名</li><li>可还原的鼠标轨迹</li></ul></article>
+            <article class="card privacy-card safe"><span>✓</span><h2>会处理</h2><ul><li>键盘与鼠标事件类型</li><li>事件时间与相对位移</li><li>一分钟内的聚合节奏</li><li>视觉实验中的眨眼聚合值</li><li>你主动添加的近期任务</li></ul></article>
+            <article class="card privacy-card blocked"><span>×</span><h2>不会采集</h2><ul><li>按键字符与输入内容</li><li>屏幕、剪贴板与后台摄像头</li><li>视觉实验的画面与人脸图像</li><li>窗口标题、网址与文件名</li><li>可还原的鼠标轨迹</li></ul></article>
             <article class="card data-actions-card"><div><span class="card-kicker">本地备份</span><h2>导出与恢复</h2><p>备份包含设置、项目待办和自定义点名录音。</p></div><div class="data-action-buttons"><button class="secondary-button" id="export-local-data">导出备份</button><label class="file-button">恢复备份<input id="import-local-data" type="file" accept="application/json,.json" hidden /></label></div></article>
             <article class="card data-actions-card"><div><span class="card-kicker">本地数据</span><h2>随时清空</h2><p>清空会删除称呼、设置、任务和点名录音，并重新开始基线校准。</p></div><button class="danger-button" id="clear-local-data">清空本地数据</button></article>
           </div>
@@ -260,6 +274,20 @@
         <section class="view" data-view="extensions" hidden>
           <div class="page-heading"><div><p class="eyebrow">能力扩展</p><h1>连接你信任的工具</h1><p>扩展按能力授权，不能读取原始键鼠事件。</p></div></div>
           <div class="extension-grid" id="extension-grid"></div>
+          <article class="card vision-lab-card">
+            <div class="card-heading"><div><span class="card-kicker">本机算力实验</span><h2>眨眼聚合特征 · 30 秒</h2></div><span class="alpha-badge">实验</span></div>
+            <p>仅在你点击后开启摄像头，以 320 × 240、每秒 3 次提取人脸存在与左右眼闭合系数。画面不保存，结果不参与提醒。</p>
+            <div class="vision-lab-body">
+              <video id="vision-preview" muted playsinline></video>
+              <div class="vision-metrics">
+                <div><span>人脸</span><strong id="vision-face">未开始</strong></div>
+                <div><span>眨眼</span><strong id="vision-blinks">--</strong></div>
+                <div><span>平均推理</span><strong id="vision-inference">--</strong></div>
+                <div><span>主线程占用估算</span><strong id="vision-load">--</strong></div>
+              </div>
+            </div>
+            <div class="vision-actions"><p id="vision-status" aria-live="polite">测试完成后会给出当前设备的适配建议。</p><button class="primary-button" id="start-vision-test" type="button">开始 30 秒测试</button></div>
+          </article>
         </section>
       </main>
     </div>

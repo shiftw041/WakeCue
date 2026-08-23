@@ -9,17 +9,24 @@ const types = {
   ".html": "text/html; charset=utf-8",
   ".css": "text/css; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
   ".json": "application/json; charset=utf-8",
   ".svg": "image/svg+xml",
-  ".png": "image/png"
+  ".png": "image/png",
+  ".wasm": "application/wasm"
 };
 
 createServer((request, response) => {
   const pathname = decodeURIComponent(new URL(request.url, `http://${request.headers.host}`).pathname);
   const requested = pathname === "/" ? "/src/index.html" : pathname;
-  const candidate = normalize(join(root, requested));
+  const mediaPipePrefix = "/vendor/mediapipe/";
+  const mediaPipeRoot = normalize(join(root, "node_modules", "@mediapipe", "tasks-vision"));
+  const candidate = requested.startsWith(mediaPipePrefix)
+    ? normalize(join(mediaPipeRoot, requested.slice(mediaPipePrefix.length)))
+    : normalize(join(root, requested));
+  const allowedRoot = requested.startsWith(mediaPipePrefix) ? mediaPipeRoot : root;
 
-  if (!candidate.startsWith(root) || !existsSync(candidate) || statSync(candidate).isDirectory()) {
+  if (!candidate.startsWith(allowedRoot) || !existsSync(candidate) || statSync(candidate).isDirectory()) {
     response.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
     response.end("Not found");
     return;
