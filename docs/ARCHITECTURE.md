@@ -21,7 +21,7 @@ TaskConnector ──> TaskStore ────────────┤
 ## 模块职责
 
 - `src/core/`：事件契约、特征聚合、风险估计和提醒状态机，不访问 DOM。
-- `src/adapters/`：浏览器前台输入、LocalStorage 聚合基线、IndexedDB 点名录音、Ollama 与 Todoist 等外部边界。
+- `src/adapters/`：浏览器输入、Windows 聚合输入、本地存储、IndexedDB 提醒音频、Ollama 与 Todoist 等外部边界。
 - `src/plugins/`：模型、语音、任务来源等扩展注册表。
 - `src/index.html`、`src/styles.css` 与 `src/app.js`：产品页面和提醒交互。
 - `tests/`：检测、策略、隐私与持久化行为。
@@ -29,6 +29,14 @@ TaskConnector ──> TaskStore ────────────┤
 ## 本地模型边界
 
 `OllamaClient` 只接受回环地址，使用 `/api/tags` 检测模型，通过 `/api/chat` 请求带 JSON Schema 的短提示。生成结果必须包含点名提示与疑问句；陈述句、照抄任务或重复内容会触发基于当前任务的确定性问题。模型调用不阻塞轻提醒首次显示。
+
+## 语音与可选提问
+
+点名只读取本机音频或短句。桌面版通过 Windows SpeechSynthesizer 生成内存中的 WAV，浏览器预览只选择标记为 localService 的中文音色。用户响应后终止播放，过期合成结果直接丢弃。
+
+任务复位先展示模板。存在当前任务且已启用模型时，最多等待 2.5 秒更新问题。用户输入、关闭提醒或开始下一次复位后，旧问题失效。朗读问题需要单独开启。
+
+兼容接口通过独立的 `chat_question` 命令发送短问题请求，仅允许本机 `/v1/chat/completions` 和 DeepSeek 官方对话地址。禁用重定向，密钥与连接授权只保留在当前会话。详细协议见 [Ollama](https://docs.ollama.com/api/openai-compatibility) 和 [DeepSeek](https://api-docs.deepseek.com/zh-cn/)。
 
 ## 任务连接器边界
 
@@ -59,6 +67,6 @@ TaskConnector ──> TaskStore ────────────┤
 
 ## 桌面接入点
 
-`src-tauri/` 提供 Windows WebView2 窗口、安装包配置和受限 HTTP 命令。前端的 `desktop-fetch` 适配器在 Tauri 中调用 Rust 网络桥，在浏览器中继续使用标准 Fetch。
+`src-tauri/` 提供 Windows WebView2 主窗口、悬浮窗、系统托盘、开机自启动、安装路径查询、Raw Input 聚合线程和受限 HTTP 命令。前端的 `desktop-fetch` 适配器在 Tauri 中调用 Rust 网络桥，在浏览器中继续使用标准 Fetch。
 
-桌面 Alpha 仍使用窗口内 `input-adapter`。下一阶段通过 Raw Input 产生与浏览器适配器相同的聚合安全事件结构；设置、策略和 UI 保持不变。系统托盘、自启动、音频输出设备与密钥保险库由桌面运行时逐步提供。
+Raw Input 线程不向产品层暴露虚拟键码、扫描码、字符、绝对鼠标位置或窗口信息，只提供原子聚合计数与系统空闲时长。悬浮窗通过版本化状态载荷显示风险、当前任务和待办；提醒响应回传同一策略状态机。

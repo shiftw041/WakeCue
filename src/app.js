@@ -1,15 +1,19 @@
-import { BrowserInputAdapter } from "./adapters/browser-input.js";
+import { createInputAdapter } from "./adapters/browser-input.js";
 import { AudioStore } from "./adapters/audio-store.js";
 import { desktopAwareFetch } from "./adapters/desktop-fetch.js";
+import { desktopInvoke, isDesktopRuntime, listenDesktop } from "./adapters/desktop-runtime.js";
 import { LocalStore } from "./adapters/local-store.js";
 import { OllamaClient, normalizeOllamaEndpoint } from "./adapters/ollama-client.js";
 import { TodoistClient } from "./adapters/todoist-client.js";
 import { VisionLab } from "./adapters/vision-lab.js";
+import { chooseDefaultVoiceCue, cueLines, DEFAULT_VOICE_CUES, validateCueMetadata } from "./core/audio.js";
+import { chatConfig, chatPrompt, createChatPromptsPlugin, EXAMPLE_TASK } from "./plugins/chat-prompts.js";
 import { AlertnessEstimator } from "./core/estimator.js";
 import { FeatureWindow } from "./core/features.js";
 import { InterventionPolicy, PolicyState } from "./core/policy.js";
 import { isPossiblyAway, normalizeAwayTimeoutMinutes } from "./core/presence.js";
 import { MODES } from "./core/settings.js";
+import { pickQuestion } from "./core/question.js";
 import { createTaskConnectorDocument, importTaskConnectorDocument } from "./core/task-connector.js";
 import { ensureCurrentTask, filterProjectNames, groupTasksByProject, listProjectNames, normalizeProjectName, resolveProjectName } from "./core/tasks.js";
 import { createOllamaPromptsPlugin } from "./plugins/ollama-prompts.js";
@@ -25,7 +29,7 @@ const todoistClient = new TodoistClient({ fetcher: desktopAwareFetch });
 const registry = new PluginRegistry();
 const features = new FeatureWindow();
 const estimator = new AlertnessEstimator({ baseline: store.loadBaseline() });
-const input = new BrowserInputAdapter(window);
+const input = createInputAdapter(window);
 const visionLab = new VisionLab({
   video: $("#vision-preview"),
   onUpdate: renderVisionLabUpdate,
@@ -37,6 +41,9 @@ const policy = new InterventionPolicy({
   noResponseAction: initialSettings.noResponseAction
 });
 
+let sessionChat = null;
+let connectionAttempt = 0;
+registry.install(createChatPromptsPlugin(desktopInvoke, () => sessionChat));
 registry.install(templatePromptsPlugin);
 registry.install(createOllamaPromptsPlugin({
   client: ollamaClient,
@@ -57,12 +64,7 @@ const state = {
   lastPolicyState: policy.state,
   cueRecord: null,
   cueUrl: null,
-  recorder: null,
-  recordingStream: null,
-  recordingTimer: null,
-  recordingAudioContext: null,
-  recordingAnimation: null,
-  recordingPeak: 0,
+  lastDefaultCueIndex: -1,
   cueDiagnostic: "",
   wellnessKind: null,
   sedentaryDueAt: 0,
@@ -74,7 +76,10 @@ const state = {
   modelTestResult: "",
   todoistDocument: null,
   connectorMessage: "任务文件可随时导入或导出。",
-  modelPromptRequest: 0
+  modelPromptRequest: 0,
+  desktopInfo: null,
+  cameraFacePresent: undefined,
+  cameraSampledAt: 0
 };
 
 function saveSettings(patch) {
@@ -85,12 +90,14 @@ function saveSettings(patch) {
     noResponseAction: state.settings.noResponseAction
   });
   renderSettings();
+  updateDesktopOverlay();
 }
 
 function saveTasks(tasks) {
   state.tasks = ensureCurrentTask(tasks);
   store.saveTasks(state.tasks);
   renderTasks();
+  updateDesktopOverlay();
 }
 
 function currentTask() {
@@ -143,7 +150,7 @@ function showToast(message) {
   state.toastTimer = setTimeout(() => { toast.hidden = true; }, 2_400);
 }
 
-async function playDefaultCue() {
+async function playFallbackTone() {
   const context = new AudioContext();
   await context.resume();
   const gain = context.createGain();
@@ -163,25 +170,73 @@ async function playDefaultCue() {
   setTimeout(() => context.close(), 1_000);
 }
 
-async function playCue(force = false) {
-  if (!state.settings.soundEnabled && !force) return;
+let audioGeneration = 0;
+let speechUrl = null;
+const speechPlayer = new Audio();
+
+function stopCue() {
+  audioGeneration++;
+  $("#cue-audio").pause();
+  speechPlayer.pause();
+  if (speechUrl) URL.revokeObjectURL(speechUrl);
+  speechUrl = null;
+  if (!isDesktopRuntime()) globalThis.speechSynthesis?.cancel();
+}
+
+async function speakLocal(text, index, generation) {
+  if (isDesktopRuntime()) {
+    const bytes = await desktopInvoke("local_speech", { text, index });
+    if (generation !== audioGeneration) return;
+    speechUrl = URL.createObjectURL(new Blob([bytes], { type: "audio/wav" }));
+    speechPlayer.src = speechUrl;
+    return speechPlayer.play();
+  }
+  const voices = globalThis.speechSynthesis?.getVoices().filter(voice => voice.localService && /^zh[-_]/i.test(voice.lang));
+  if (!voices?.length) throw new Error("缺少本地中文语音");
+  const utterance = new SpeechSynthesisUtterance(text);
+  utterance.voice = voices[index % voices.length];
+  utterance.lang = utterance.voice.lang;
+  return new Promise((resolve, reject) => {
+    utterance.onstart = resolve;
+    utterance.onerror = reject;
+    speechSynthesis.speak(utterance);
+  });
+}
+
+async function playCue(force = false, question = "", draft = null) {
+  if (!force && (!state.settings.soundEnabled || (question && !state.settings.readQuestion))) return;
+  stopCue();
+  const generation = audioGeneration;
+  const imported = !draft && !question && state.cueUrl;
+  let timer;
   try {
-    if (state.cueUrl) {
-      const audio = $("#cue-audio");
-      audio.currentTime = 0;
-      audio.volume = 0.9;
-      await audio.play();
-      return;
+    const start = () => {
+      if (imported) {
+        const audio = $("#cue-audio");
+        audio.currentTime = 0;
+        audio.volume = 0.9;
+        return audio.play();
+      }
+      if (question) return speakLocal(question, 0, generation);
+      const selected = chooseDefaultVoiceCue(Math.random, state.lastDefaultCueIndex, draft || state.settings);
+      state.lastDefaultCueIndex = selected.index;
+      state.cueDiagnostic = "点名短句 · " + selected.cue.text;
+      renderVoiceCue();
+      return speakLocal(selected.cue.text, selected.index, generation);
+    };
+    await Promise.race([start(), new Promise((_, reject) => { timer = setTimeout(reject, 3000); })]);
+  } catch {
+    if (generation !== audioGeneration) return;
+    stopCue();
+    try {
+      await playFallbackTone();
+      state.cueDiagnostic = imported ? "音频无法播放，已改用双音。" : "本地中文语音不可用，已改用双音。请检查中文语音包。";
+    } catch {
+      state.cueDiagnostic = "提示音播放失败，请检查音量和输出设备。";
     }
-    await playDefaultCue();
-    state.cueDiagnostic = "双音提示正在播放。";
     renderVoiceCue();
-  } catch (error) {
-    state.cueDiagnostic = state.cueRecord
-      ? "这段录音无法播放。请确认系统输出设备和音量，或重新录制。"
-      : "双音提示无法播放。请确认系统输出设备和浏览器音量。";
-    renderVoiceCue();
-    showToast(error?.name === "NotAllowedError" ? "浏览器阻止了声音播放，请再点一次试听" : "提示音播放失败");
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -191,12 +246,13 @@ function formatAudioSize(bytes) {
 
 function renderVoiceCue() {
   const custom = state.cueRecord;
-  $("#voice-cue-title").textContent = custom ? custom.name : "双音提示";
+  const count = cueLines(state.settings.cueLines).length;
+  $("#voice-cue-title").textContent = custom ? custom.name : count ? "我的点名短句" : "随机提示语音";
   $("#voice-cue-status").textContent = custom
-    ? `${formatAudioSize(custom.size || custom.blob.size)} · 已写入并从本地存储回读。`
-    : "当前播放 0.8 秒本地双音，不会生成人声。";
+    ? `${formatAudioSize(custom.size || custom.blob.size)} · 已保存到本机`
+    : `${count ? "自定义" : "内置"} ${count || DEFAULT_VOICE_CUES.length} 句 · 本机中文语音`;
   $("#voice-cue-diagnostic").textContent = state.cueDiagnostic || (custom
-    ? "点击试听，播放器会直接播放当前保存的录音。"
+    ? "点击试听，播放器会直接播放当前保存的提醒音。"
     : "点击试听检查当前设备的声音输出。");
   $("#delete-cue").hidden = !custom;
   $("#cue-audio").hidden = !custom;
@@ -214,9 +270,29 @@ function setCueRecord(record) {
   renderVoiceCue();
 }
 
+function readAudioDuration(blob) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(blob);
+    const audio = new Audio();
+    const finish = () => URL.revokeObjectURL(url);
+    audio.preload = "metadata";
+    audio.addEventListener("loadedmetadata", () => {
+      const duration = audio.duration;
+      finish();
+      resolve(duration);
+    }, { once: true });
+    audio.addEventListener("error", () => {
+      finish();
+      reject(new TypeError("无法读取音频，请更换 MP3、WAV、M4A 或 WebM 文件"));
+    }, { once: true });
+    audio.src = url;
+  });
+}
+
 async function saveCueBlob(blob, name) {
-  if (!(blob instanceof Blob) || !blob.type.startsWith("audio/")) throw new TypeError("请选择音频文件");
-  if (blob.size > 3 * 1024 * 1024) throw new RangeError("点名短音不能超过 3 MB");
+  if (!(blob instanceof Blob)) throw new TypeError("请选择音频文件");
+  const duration = await readAudioDuration(blob);
+  validateCueMetadata({ type: blob.type, size: blob.size, duration });
   const stored = await audioStore.saveCue(blob, name);
   setCueRecord(stored);
   state.cueDiagnostic = "保存校验完成。点击试听检查声音。";
@@ -235,7 +311,7 @@ function blobToDataUrl(blob) {
 function dataUrlToBlob(dataUrl) {
   const [header, encoded] = dataUrl.split(",");
   const type = header.match(/^data:([^;]+);base64$/)?.[1];
-  if (!type?.startsWith("audio/") || !encoded) throw new TypeError("备份中的点名录音无效");
+  if (!type?.startsWith("audio/") || !encoded) throw new TypeError("备份中的提醒音频无效");
   const bytes = Uint8Array.from(atob(encoded), (character) => character.charCodeAt(0));
   return new Blob([bytes], { type });
 }
@@ -284,11 +360,35 @@ function renderProfile() {
   $("#nickname-input").value = state.settings.nickname;
   $("#role-select").value = state.settings.role;
   $("#sound-enabled").checked = state.settings.soundEnabled;
+  $("#read-question").checked = state.settings.readQuestion;
+  $("#read-question").disabled = !state.settings.soundEnabled;
+  $("#cue-lines").value = state.settings.cueLines;
+}
+
+function renderDesktopRuntime() {
+  $("#overlay-enabled").checked = Boolean(state.settings.overlayEnabled);
+  $("#autostart-enabled").checked = Boolean(state.desktopInfo?.autostartEnabled ?? state.settings.autostartEnabled);
+  $("#close-behavior").value = ["ask", "tray", "exit"].includes(state.settings.closeBehavior)
+    ? state.settings.closeBehavior
+    : "ask";
+  if (!isDesktopRuntime()) {
+    $("#desktop-runtime-badge").textContent = "浏览器预览";
+    $("#desktop-runtime-badge").classList.remove("ready");
+    $("#program-path").textContent = "安装版中可查看";
+    $("#data-path").textContent = "安装版中可查看";
+    return;
+  }
+  $("#desktop-runtime-badge").textContent = state.desktopInfo?.installed ? "已安装" : "便携运行";
+  $("#desktop-runtime-badge").classList.add("ready");
+  $("#program-path").textContent = state.desktopInfo?.executableDirectory || "正在读取";
+  $("#data-path").textContent = state.desktopInfo?.dataDirectory || "正在读取";
+  $("#launch-uninstaller").hidden = !state.desktopInfo?.uninstallerAvailable;
 }
 
 function renderSettings() {
   renderProfile();
   renderModes();
+  renderDesktopRuntime();
   const timeout = Number(state.settings.nudgeTimeoutSeconds);
   const noResponseAction = ["escalate", "rest", "dnd"].includes(state.settings.noResponseAction)
     ? state.settings.noResponseAction
@@ -307,12 +407,84 @@ function renderSettings() {
   const active = state.settings.monitoring;
   $("#monitor-toggle").classList.toggle("active", active);
   $("#monitor-toggle").setAttribute("aria-checked", String(active));
-  $("#monitor-subtitle").textContent = active ? "仅分析本窗口的键鼠节奏" : "监控已暂停";
+  $("#monitor-subtitle").textContent = active
+    ? input.isSystemWide ? "Windows 后台聚合采样中" : "浏览器预览仅采样本页面"
+    : "监控已暂停";
+  $("#signal-note").textContent = input.isSystemWide
+    ? "Windows 后台只提供每秒聚合计数，不读取按键内容或窗口信息。"
+    : "浏览器预览只统计醒点页面获得焦点时的事件。";
+  $("#wellness-runtime-note").textContent = input.isSystemWide
+    ? "桌面版隐藏到托盘后继续计时。"
+    : "浏览器预览仅在页面打开时计时。";
   $("#sedentary-reminder-enabled").checked = Boolean(state.settings.sedentaryReminderEnabled);
   $("#sedentary-interval").value = String([45, 60, 90].includes(Number(state.settings.sedentaryIntervalMinutes)) ? state.settings.sedentaryIntervalMinutes : 60);
   $("#water-reminder-enabled").checked = Boolean(state.settings.waterReminderEnabled);
   $("#water-interval").value = String([30, 45, 60].includes(Number(state.settings.waterIntervalMinutes)) ? state.settings.waterIntervalMinutes : 45);
+  $("#camera-presence-enabled").checked = Boolean(state.settings.cameraPresenceEnabled);
   if ($("#ollama-endpoint")) renderIntegrationSettings();
+}
+
+function overlayPayload(policySnapshot = policy.snapshot(Date.now())) {
+  const incomplete = state.tasks
+    .filter((task) => !task.completed)
+    .sort((a, b) => Number(b.current) - Number(a.current))
+    .slice(0, 6)
+    .map((task) => ({ title: task.title, project: task.project, current: Boolean(task.current) }));
+  const alert = policySnapshot.state === PolicyState.NUDGE
+    ? state.settings.nickname ? `${state.settings.nickname}，在吗？` : "在吗？"
+    : null;
+  return {
+    risk: Math.max(0, Math.min(100, Math.round(state.estimate.risk * 100))),
+    status: $("#status-title")?.textContent || "正在监控",
+    monitoring: Boolean(state.settings.monitoring),
+    inputSource: input.isSystemWide ? "Windows 后台采样" : "页面采样",
+    tasks: incomplete,
+    alert
+  };
+}
+
+function updateDesktopOverlay(policySnapshot = policy.snapshot(Date.now())) {
+  if (!isDesktopRuntime()) return;
+  desktopInvoke("update_overlay", { payload: overlayPayload(policySnapshot) }).catch(() => {});
+}
+
+async function applyDesktopRuntimeSettings() {
+  if (!isDesktopRuntime()) return;
+  await desktopInvoke("set_close_behavior", { behavior: state.settings.closeBehavior });
+  await desktopInvoke("set_overlay_visible", { visible: Boolean(state.settings.overlayEnabled) });
+  updateDesktopOverlay();
+}
+
+async function initializeDesktopRuntime() {
+  if (!isDesktopRuntime()) {
+    renderDesktopRuntime();
+    return;
+  }
+  try {
+    state.desktopInfo = await desktopInvoke("desktop_runtime_info");
+    state.settings = { ...state.settings, autostartEnabled: state.desktopInfo.autostartEnabled };
+    store.saveSettings(state.settings);
+    await applyDesktopRuntimeSettings();
+  } catch (error) {
+    showToast(error?.message || "桌面运行信息读取失败");
+  }
+  await listenDesktop("wakecue-close-requested", () => {
+    const dialog = $("#close-app-dialog");
+    if (!dialog.open) dialog.showModal();
+  });
+  await listenDesktop("wakecue-tray-action", (action) => {
+    if (action === "toggle-monitoring") $("#monitor-toggle").click();
+    if (action === "toggle-overlay") {
+      saveSettings({ overlayEnabled: !state.settings.overlayEnabled });
+      applyDesktopRuntimeSettings().catch(() => showToast("悬浮窗切换失败"));
+    }
+    if (action === "hide-overlay") {
+      saveSettings({ overlayEnabled: false });
+      applyDesktopRuntimeSettings().catch(() => showToast("悬浮窗隐藏失败"));
+    }
+  });
+  await listenDesktop("wakecue-overlay-response", (action) => handleResponse(action));
+  renderDesktopRuntime();
 }
 
 function resetWellnessSchedule(now = Date.now()) {
@@ -465,23 +637,92 @@ function renderTasks() {
   }
 }
 
-function renderExtensions() {
-  const ollamaReady = state.ollamaConnection === "ready";
-  const cards = [
-    { icon: "⌨", name: "页面节奏采样", copy: "浏览器版仅在当前页面获得焦点时采样；跨应用监控将在桌面版提供。", status: "已启用" },
-    { icon: "✦", name: "本地任务提问", copy: "无需模型，根据当前任务生成短问题。", status: "已启用" },
-    { icon: "▣", name: "本地数据仓", copy: "保存设置、任务和聚合节奏基线，不保存原始输入。", status: "已启用" },
-    { icon: "◉", name: "Ollama", copy: "连接本地模型，生成更贴近任务的问题。", status: ollamaReady ? "已连接" : "待检测", planned: !ollamaReady },
-    { icon: "♫", name: "本地点名录音", copy: "录下或导入熟悉的短音，只保存在本机。", status: "已启用" },
-    { icon: "↻", name: "任务连接器", copy: "通过本地文件或 Todoist 导入近期事项。", status: "已启用" }
-  ];
-  $("#extension-grid").replaceChildren(...cards.map((item) => {
-    const card = document.createElement("article");
-    card.className = "card extension-card";
-    card.innerHTML = `<div class="extension-icon">${item.icon}</div><span class="extension-status${item.planned ? " planned" : ""}">${item.status}</span><h2>${item.name}</h2><p>${item.copy}</p>`;
-    return card;
-  }));
+function providerName() {
+  if (sessionChat) return sessionChat.url.startsWith("https:") ? "DeepSeek" : "本机兼容 API";
+  return state.settings.promptProvider === "ollama" ? "Ollama" : "本地模板";
 }
+
+function renderExtensions() {
+  $("#active-provider").textContent = "当前 · " + providerName();
+  $("#stop-chat").hidden = !sessionChat && state.settings.promptProvider !== "ollama";
+}
+
+function selectProvider(type) {
+  connectionAttempt++;
+  $("#chat-type").value = type;
+  const api = type === "cloud" || type === "loopback";
+  $("#chat-status").textContent = "";
+  $("#chat-fields").hidden = !api;
+  $("#chat-port-row").hidden = type !== "loopback";
+  $("#chat-port").disabled = type !== "loopback";
+  $("#chat-consent-row").hidden = type !== "cloud";
+  $("#chat-consent").checked = false;
+  $("#chat-key").value = "";
+  $("#chat-key").placeholder = type === "cloud" ? "仅本次运行有效" : "本机服务可留空";
+  $("#chat-model").value = type === "cloud" ? "deepseek-flash" : state.settings.ollamaModel;
+  $("#ollama-card").hidden = type !== "ollama";
+  $("#apply-chat").hidden = !api;
+  $("#apply-chat").disabled = api && !isDesktopRuntime();
+  $("#apply-chat").textContent = api ? "用示例测试并启用" : "使用本地模板";
+  $("#chat-note").textContent = api && !isDesktopRuntime() ? "兼容 API 仅在 Windows 桌面版开放。" : {
+    template: "直接根据本机保存的任务和下一步提问。",
+    ollama: "在下方检测本机模型并启用。测试使用示例任务「写周报」。",
+    loopback: "连接本机 /v1/chat/completions。测试使用示例任务「写周报」，重启后恢复本地模板。",
+    cloud: "测试使用示例任务「写周报」。密钥仅本次运行有效，重启后恢复本地模板。"
+  }[type];
+  renderExtensions();
+}
+
+function useTemplate() {
+  sessionChat = null;
+  saveSettings({ promptProvider: "template" });
+  selectProvider("template");
+  $("#chat-status").textContent = "已使用本地模板";
+}
+
+$("#chat-type").addEventListener("change", event => {
+  if (event.target.value === "template") return useTemplate();
+  selectProvider(event.target.value);
+});
+$("#stop-chat").addEventListener("click", useTemplate);
+$("#chat-settings").addEventListener("input", () => {
+  connectionAttempt++;
+  if (sessionChat) {
+    sessionChat = null;
+    $("#chat-consent").checked = false;
+    renderExtensions();
+    $("#chat-status").textContent = "原连接已断开，测试通过后启用新配置。";
+  }
+  $("#apply-chat").disabled = !isDesktopRuntime() && ["loopback", "cloud"].includes($("#chat-type").value);
+});
+$("#chat-settings").addEventListener("submit", async event => {
+  event.preventDefault();
+  const type = $("#chat-type").value;
+  if (type === "template") return useTemplate();
+  if (type === "ollama" || !isDesktopRuntime()) return;
+  const attempt = ++connectionAttempt;
+  const status = $("#chat-status");
+  try {
+    const cloud = type === "cloud";
+    if (cloud && !$("#chat-consent").checked) throw new Error("请先确认允许发送当前任务");
+    const config = chatConfig({ cloud, port: $("#chat-port").valueAsNumber,
+      model: $("#chat-model").value, key: $("#chat-key").value });
+    $("#apply-chat").disabled = true;
+    status.textContent = "正在用示例任务测试…";
+    const result = await chatPrompt(desktopInvoke, config, { role: "清醒教练", task: EXAMPLE_TASK });
+    if (attempt !== connectionAttempt) return;
+    saveSettings({ promptProvider: "template" });
+    sessionChat = config;
+    $("#chat-key").value = "";
+    $("#chat-key").placeholder = config.key ? "已连接 · 密钥仅本次有效" : "本机服务可留空";
+    status.textContent = "本次运行已启用 · " + result.question;
+    renderExtensions();
+  } catch (error) {
+    if (attempt === connectionAttempt) status.textContent = error?.message || String(error);
+  } finally {
+    if (attempt === connectionAttempt) $("#apply-chat").disabled = false;
+  }
+});
 
 function formatModelSize(bytes) {
   if (!Number.isFinite(bytes) || bytes <= 0) return "";
@@ -491,9 +732,6 @@ function formatModelSize(bytes) {
 }
 
 function renderIntegrationSettings() {
-  $("#ollama-endpoint").value = state.settings.ollamaEndpoint || "http://127.0.0.1:11434";
-  $("#ollama-model").value = state.settings.ollamaModel || "qwen3.5:0.8b";
-  $("#ollama-enabled").checked = state.settings.promptProvider === "ollama";
   $("#ollama-model-options").replaceChildren(...state.ollamaModels.map((model) => {
     const option = document.createElement("option");
     option.value = model.name;
@@ -516,7 +754,7 @@ function readOllamaForm() {
   const endpoint = normalizeOllamaEndpoint($("#ollama-endpoint").value);
   const model = $("#ollama-model").value.trim();
   if (!model) throw new TypeError("请选择本地模型");
-  return { endpoint, model, enabled: $("#ollama-enabled").checked };
+  return { endpoint, model };
 }
 
 async function detectOllama({ silent = false } = {}) {
@@ -539,7 +777,7 @@ async function detectOllama({ silent = false } = {}) {
     state.ollamaMessage = selected
       ? `${selected.name} · ${[selected.parameterSize, selected.quantization, formatModelSize(selected.size)].filter(Boolean).join(" · ")}`
       : `Ollama 已连接，但没有找到 ${form.model}`;
-    if (selected && selected.name !== form.model) $("#ollama-model").value = selected.name;
+    if (selected && selected.name !== form.model && $("#ollama-model").value.trim() === form.model) $("#ollama-model").value = selected.name;
     renderExtensions();
     renderIntegrationSettings();
     if (!silent) showToast(selected ? "本地模型已连接" : "服务可用，但模型尚未安装");
@@ -555,37 +793,25 @@ async function detectOllama({ silent = false } = {}) {
 }
 
 async function testOllamaPrompt() {
+  const attempt = ++connectionAttempt;
   const form = readOllamaForm();
-  saveSettings({
-    ollamaEndpoint: form.endpoint,
-    ollamaModel: form.model,
-    promptProvider: form.enabled ? "ollama" : "template"
-  });
   state.modelTestResult = "";
-  const ready = await detectOllama();
-  if (!ready) return;
-  const detectedModel = $("#ollama-model").value;
-  saveSettings({ ollamaModel: detectedModel });
+  if (!await detectOllama() || attempt !== connectionAttempt) return;
+  const model = $("#ollama-model").value.trim();
   state.ollamaMessage = "正在生成测试问题…";
   renderIntegrationSettings();
-  try {
-    const prompt = await ollamaClient.generateWakePrompt({
-      endpoint: form.endpoint,
-      model: detectedModel,
-      nickname: state.settings.nickname,
-      role: state.settings.role,
-      task: currentTask()
-    });
-    state.modelTestResult = `${prompt.cue} ${prompt.question}`;
-    state.ollamaMessage = `${prompt.model} 已生成问题${prompt.usedFallback ? " · 已通过质量校准" : ""}${prompt.durationMs ? ` · ${prompt.durationMs} ms` : ""}`;
-    state.ollamaConnection = "ready";
-    renderIntegrationSettings();
-    showToast("本地模型提问测试通过");
-  } catch (error) {
-    state.ollamaConnection = "error";
-    state.ollamaMessage = error?.message || "本地模型测试失败";
-    renderIntegrationSettings();
-  }
+  const prompt = await ollamaClient.generateWakePrompt({
+    endpoint: form.endpoint, model, role: "清醒教练", task: EXAMPLE_TASK
+  });
+  if (attempt !== connectionAttempt) return;
+  if (prompt.usedFallback) throw new Error("模型未按要求提问，保留当前设置");
+  sessionChat = null;
+  saveSettings({ ollamaEndpoint: form.endpoint, ollamaModel: model, promptProvider: "ollama" });
+  state.modelTestResult = prompt.question;
+  state.ollamaMessage = "本机模型已启用";
+  state.ollamaConnection = "ready";
+  renderIntegrationSettings();
+  renderExtensions();
 }
 
 function importConnectorDocument(document) {
@@ -598,11 +824,12 @@ function importConnectorDocument(document) {
 
 function renderVisionLabUpdate(result) {
   const button = $("#start-vision-test");
-  if (["loading", "permission", "initializing"].includes(result.phase)) {
+  if (["loading", "permission", "preview", "initializing"].includes(result.phase)) {
     button.disabled = true;
     const stateCopy = {
       loading: ["正在加载运行库", "正在加载本地视觉运行库。"],
-      permission: ["等待摄像头权限", "请在浏览器权限提示中允许使用摄像头。"],
+      permission: ["等待摄像头权限", "请在权限提示中允许使用摄像头。"],
+      preview: ["摄像头已连接", "画面已连接，正在加载本地在席模型。"],
       initializing: ["正在初始化模型", "摄像头已连接，正在初始化本地模型。"]
     }[result.phase];
     button.textContent = stateCopy[0];
@@ -611,26 +838,52 @@ function renderVisionLabUpdate(result) {
   }
 
   button.disabled = false;
-  button.textContent = "结束测试";
+  button.textContent = visionLab.mode === "presence" ? "停止在席监测" : "结束测试";
+  if (typeof result.facePresent === "boolean") {
+    state.cameraFacePresent = result.facePresent;
+    state.cameraSampledAt = Date.now();
+  }
   $("#vision-face").textContent = result.facePresent === undefined ? "正在启动" : result.facePresent ? "已检测" : "未检测";
   $("#vision-blinks").textContent = result.blinkCount === undefined ? "0 次" : `${result.blinkCount} 次`;
   $("#vision-inference").textContent = result.averageInferenceMs === undefined ? "--" : `${result.averageInferenceMs.toFixed(1)} ms`;
   $("#vision-load").textContent = result.estimatedMainThreadShare === undefined ? "--" : `${result.estimatedMainThreadShare.toFixed(1)}%`;
+  const prefix = result.remainingSeconds === null ? "在席监测中" : `剩余 ${result.remainingSeconds} 秒`;
   $("#vision-status").textContent = result.leftBlink === undefined
-    ? `剩余 ${result.remainingSeconds} 秒。请正对摄像头并自然眨眼。`
-    : `剩余 ${result.remainingSeconds} 秒 · 左眼 ${result.leftBlink.toFixed(2)} · 右眼 ${result.rightBlink.toFixed(2)}`;
+    ? `${prefix}。请正对摄像头。`
+    : `${prefix} · ${result.facePresent ? "检测到人" : "未检测到人"} · 左眼 ${result.leftBlink.toFixed(2)} · 右眼 ${result.rightBlink.toFixed(2)}`;
 }
 
 function renderVisionLabSummary(summary) {
   const button = $("#start-vision-test");
   button.disabled = false;
   button.textContent = "开始 30 秒测试";
+  state.cameraFacePresent = undefined;
+  state.cameraSampledAt = 0;
+  if (summary.mode === "presence" && summary.reason !== "stopped") {
+    saveSettings({ cameraPresenceEnabled: false });
+  }
+  if (summary.mode === "presence" && summary.reason === "stopped") {
+    $("#vision-status").textContent = "摄像头在席判断已关闭。";
+    return;
+  }
   if (summary.reason === "permission") {
     $("#vision-status").textContent = "摄像头权限未开启，测试没有运行。";
     return;
   }
   if (summary.reason === "permission-timeout") {
     $("#vision-status").textContent = "15 秒内没有确认摄像头权限，测试已安全结束。";
+    return;
+  }
+  if (summary.reason === "device-missing") {
+    $("#vision-status").textContent = "未找到可用摄像头。";
+    return;
+  }
+  if (summary.reason === "device-busy") {
+    $("#vision-status").textContent = "摄像头正被其他应用占用。关闭占用程序后重试。";
+    return;
+  }
+  if (summary.reason === "runtime-timeout") {
+    $("#vision-status").textContent = "本地视觉运行库加载超时。";
     return;
   }
   if (summary.reason === "model-timeout") {
@@ -658,6 +911,26 @@ function renderVisionLabSummary(summary) {
   $("#vision-status").textContent = `${summary.reason === "complete" ? "30 秒测试完成。" : "测试已提前结束。"}${recommendation}`;
 }
 
+function cameraPresenceIsFresh(now = Date.now()) {
+  return state.settings.cameraPresenceEnabled
+    && typeof state.cameraFacePresent === "boolean"
+    && now - state.cameraSampledAt <= 5_000;
+}
+
+function userIsPossiblyAway(snapshot, now = Date.now()) {
+  if (!isPossiblyAway(snapshot.idleMs, state.settings.awayTimeoutMinutes)) return false;
+  return cameraPresenceIsFresh(now) ? !state.cameraFacePresent : true;
+}
+
+function applyCameraPresenceSetting(enabled) {
+  if (enabled) {
+    if (visionLab.running && visionLab.mode !== "presence") visionLab.stop("stopped");
+    if (!visionLab.running) visionLab.start(Number.POSITIVE_INFINITY, { sampleIntervalMs: 1_000, mode: "presence" });
+  } else if (visionLab.running && visionLab.mode === "presence") {
+    visionLab.stop("stopped");
+  }
+}
+
 function renderRhythm() {
   $("#rhythm-bars").replaceChildren(...state.rhythm.map((sample) => {
     const group = document.createElement("div");
@@ -677,12 +950,12 @@ function renderStatus() {
   const { estimate, currentFeatures } = state;
   const riskPercent = Math.round(estimate.risk * 100);
   const calibration = Math.round(estimator.calibrationProgress * 100);
-  const possibleAway = isPossiblyAway(currentFeatures.idleMs, state.settings.awayTimeoutMinutes);
+  const possibleAway = userIsPossiblyAway(currentFeatures);
   const descriptions = {
     "insufficient-data": ["数据不足", "继续自然工作。输入事件足够后，醒点才会评估节奏。"],
     "out-of-scope": ["等待当前页面", "浏览器版只在醒点页面获得焦点时采样。切换到其他应用不会被误判为困顿。"],
     "reading-protected": ["阅读保护中", "阅读模式暂停低输入提醒。需要根据键鼠节奏自然触发时，请切换到智能或深度模式。"],
-    "possible-away": ["可能离开座位", `${normalizeAwayTimeoutMinutes(state.settings.awayTimeoutMinutes)} 分钟没有输入。仅靠键鼠无法判断你是暂离、阅读还是困倦，因此不会自动提醒。`],
+    "possible-away": ["可能离开座位", cameraPresenceIsFresh() ? "摄像头暂未检测到屏幕前有人，当前不会主动提醒。" : `${normalizeAwayTimeoutMinutes(state.settings.awayTimeoutMinutes)} 分钟没有输入，当前不会主动提醒。`],
     calibrating: ["正在建立基线", "继续正常工作，采集足够的节奏数据后会形成个人基线。"],
     stable: ["节奏稳定", "当前节奏接近你的个人基线，无需打扰。"],
     elevated: ["节奏有些下降", estimate.reasons?.join("，") || "连续观察后再决定是否提醒。"]
@@ -717,7 +990,13 @@ function renderSignalDetails() {
       ? "刚刚"
       : formatRemaining(snapshot.idleMs);
   const remaining = Math.max(0, features.minimumEvents - snapshot.eventCount);
-  $("#signal-note").textContent = !state.foreground
+  $("#signal-note").textContent = input.lastError
+    ? input.lastError
+    : input.isSystemWide
+      ? remaining
+        ? "Windows 后台聚合采样中；最近一分钟还需 " + remaining + " 个事件才能评估。"
+        : "Windows 后台聚合采样正常；风险状态每 5 秒更新。"
+      : !state.foreground
     ? "当前页面未获得焦点，浏览器版暂停采样。"
     : remaining
       ? "最近一分钟还需 " + remaining + " 个事件才能评估；频率每秒刷新。"
@@ -731,30 +1010,35 @@ function refreshLiveSnapshot() {
   renderStatus();
 }
 
-async function requestModelWakePrompt() {
-  if (state.settings.promptProvider !== "ollama") return;
+async function requestModelWakePrompt(template) {
   const requestId = ++state.modelPromptRequest;
-  const provider = registry.getProvider("prompt-provider", "org.wakecue.ollama-prompts");
-  try {
-    const prompt = await provider.generate({
-      nickname: state.settings.nickname,
-      role: state.settings.role,
-      task: currentTask()
-    });
-    if (requestId !== state.modelPromptRequest || policy.state !== PolicyState.ESCALATED) return;
-    $("#escalation-title").textContent = prompt.cue;
-    $("#wake-question").textContent = prompt.question;
-  } catch {
-    if (requestId === state.modelPromptRequest) state.ollamaConnection = "error";
-  }
+  const source = providerName();
+  const task = currentTask();
+  const plugin = sessionChat ? "chat" : state.settings.promptProvider === "ollama" ? "ollama" : null;
+  const provider = plugin && task && registry.getProvider("prompt-provider", `org.wakecue.${plugin}-prompts`);
+  $("#question-source").textContent = provider ? "本地问题 · 正在获取模型提问" : "本地模板";
+  const question = await pickQuestion(provider && (() => provider.generate({
+    nickname: state.settings.nickname, role: state.settings.role, task
+  })));
+  if (requestId !== state.modelPromptRequest || policy.state !== PolicyState.ESCALATED) return;
+  const typing = Boolean($("#wake-answer").value);
+  const useModel = question && !typing && task === currentTask();
+  $("#question-source").textContent = useModel ? source : provider && !question ? "模型未及时返回有效问题 · 本地模板" : "本地模板";
+  if (useModel) $("#wake-question").textContent = question;
+  if (!typing) playCue(false, useModel ? question : template.question);
 }
 
 function renderPolicy(now = Date.now()) {
   const snapshot = policy.snapshot(now);
+  const previousState = state.lastPolicyState;
   const nudge = $("#nudge");
   const escalation = $("#escalation");
   const banner = $("#state-banner");
 
+  if (previousState !== snapshot.state && [PolicyState.NUDGE, PolicyState.ESCALATED].includes(previousState)) {
+    stopCue();
+    state.modelPromptRequest++;
+  }
   nudge.hidden = snapshot.state !== PolicyState.NUDGE;
   escalation.hidden = snapshot.state !== PolicyState.ESCALATED;
   banner.hidden = ![PolicyState.RESTING, PolicyState.DND].includes(snapshot.state);
@@ -764,13 +1048,15 @@ function renderPolicy(now = Date.now()) {
     $("#nudge-address").textContent = state.settings.nickname ? `${state.settings.nickname}，在吗？` : "在吗？";
   }
 
-  if (snapshot.state === PolicyState.ESCALATED && state.lastPolicyState !== PolicyState.ESCALATED) {
+  if (snapshot.state === PolicyState.ESCALATED && previousState !== PolicyState.ESCALATED) {
     const promptProvider = registry.getProvider("prompt-provider", "org.wakecue.template-prompts");
     const prompt = promptProvider.generate({ nickname: state.settings.nickname, task: currentTask() });
     $("#escalation-title").textContent = prompt.cue;
     $("#wake-question").textContent = prompt.question;
-    requestModelWakePrompt();
+    $("#wake-answer").value = "";
+    requestModelWakePrompt(prompt);
     setTimeout(() => $("#wake-answer").focus(), 50);
+    if (isDesktopRuntime()) desktopInvoke("show_main").catch(() => {});
   }
 
   if (snapshot.state === PolicyState.RESTING) {
@@ -781,8 +1067,15 @@ function renderPolicy(now = Date.now()) {
     $("#banner-subtitle").textContent = `${formatRemaining(snapshot.remainingMs)} 后恢复提醒`;
   }
 
-  if (snapshot.state === PolicyState.NUDGE && state.lastPolicyState !== PolicyState.NUDGE) playCue();
+  if (snapshot.state === PolicyState.NUDGE && previousState !== PolicyState.NUDGE) {
+    playCue();
+    if (isDesktopRuntime()) desktopInvoke("set_overlay_visible", { visible: true }).catch(() => {});
+  }
+  if (previousState === PolicyState.NUDGE && snapshot.state !== PolicyState.NUDGE && !state.settings.overlayEnabled && isDesktopRuntime()) {
+    desktopInvoke("set_overlay_visible", { visible: false }).catch(() => {});
+  }
   state.lastPolicyState = snapshot.state;
+  updateDesktopOverlay(snapshot);
 }
 
 function handleResponse(action) {
@@ -807,9 +1100,10 @@ function evaluateWindow() {
   const mouseIntensity = Math.min(100, snapshot.mouseRate / 5);
   state.rhythm = [...state.rhythm.slice(1), { keys: keyIntensity, mouse: mouseIntensity }];
 
-  if (state.settings.monitoring && state.foreground && !["quiet", "reading"].includes(state.settings.mode)) {
+  const possibleAway = userIsPossiblyAway(snapshot);
+  if (state.settings.monitoring && state.foreground && !possibleAway && !["quiet", "reading"].includes(state.settings.mode)) {
     policy.observe(state.estimate);
-  } else if (state.settings.monitoring && !state.foreground) {
+  } else if (state.settings.monitoring && (!state.foreground || possibleAway)) {
     policy.observe({ status: "insufficient-data", risk: 0, confidence: 0 });
   }
   renderStatus();
@@ -828,119 +1122,6 @@ function updateClock() {
   policy.tick(Date.now());
   renderPolicy(Date.now());
   checkWellnessReminders(Date.now());
-}
-
-function finishRecordingUi() {
-  clearTimeout(state.recordingTimer);
-  state.recordingTimer = null;
-  if (state.recordingAnimation) cancelAnimationFrame(state.recordingAnimation);
-  state.recordingAnimation = null;
-  state.recordingAudioContext?.close().catch(() => {});
-  state.recordingAudioContext = null;
-  state.recordingStream?.getTracks().forEach((track) => track.stop());
-  state.recordingStream = null;
-  state.recorder = null;
-  $(".voice-card").classList.remove("recording");
-  $("#record-cue").textContent = "录下点名";
-}
-
-async function startRecordingMeter(stream) {
-  const context = new AudioContext();
-  await context.resume();
-  const analyser = context.createAnalyser();
-  analyser.fftSize = 1024;
-  analyser.smoothingTimeConstant = 0.65;
-  context.createMediaStreamSource(stream).connect(analyser);
-  const samples = new Float32Array(analyser.fftSize);
-  const row = $("#recording-level-row");
-  const bar = $("#recording-level");
-  const copy = $("#recording-level-copy");
-  state.recordingAudioContext = context;
-  state.recordingPeak = 0;
-  row.hidden = false;
-
-  const update = () => {
-    analyser.getFloatTimeDomainData(samples);
-    let energy = 0;
-    for (const sample of samples) energy += sample * sample;
-    const level = Math.sqrt(energy / samples.length);
-    state.recordingPeak = Math.max(state.recordingPeak, level);
-    bar.style.width = `${Math.min(100, Math.max(2, level * 550))}%`;
-    copy.textContent = level >= 0.015 ? "检测到声音" : "等待声音";
-    state.recordingAnimation = requestAnimationFrame(update);
-  };
-  update();
-}
-
-function preferredRecordingType() {
-  if (typeof MediaRecorder?.isTypeSupported !== "function") return "";
-  return ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"]
-    .find((type) => MediaRecorder.isTypeSupported(type)) || "";
-}
-
-async function startCueRecording() {
-  if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder !== "function") {
-    showToast("当前浏览器不支持麦克风录音，可改为导入短音");
-    return;
-  }
-  try {
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        channelCount: 1,
-        echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: true
-      }
-    });
-    const recordingType = preferredRecordingType();
-    const recorder = recordingType ? new MediaRecorder(stream, { mimeType: recordingType }) : new MediaRecorder(stream);
-    const chunks = [];
-    state.recordingStream = stream;
-    state.recorder = recorder;
-    state.cueDiagnostic = "正在录音，请清楚地说出点名称呼。";
-    renderVoiceCue();
-    await startRecordingMeter(stream);
-    recorder.addEventListener("dataavailable", (event) => {
-      if (event.data.size) chunks.push(event.data);
-    });
-    recorder.addEventListener("stop", async () => {
-      try {
-        const blob = new Blob(chunks, { type: recorder.mimeType || "audio/webm" });
-        if (blob.size) {
-          const inputWasClear = state.recordingPeak >= 0.015;
-          if (inputWasClear) await saveCueBlob(blob, "我的点名录音");
-          state.cueDiagnostic = inputWasClear
-            ? "已检测到声音并完成本地保存校验。现在可以试听。"
-            : "没有检测到清晰声音，本次录音未保存。请检查麦克风后重试。";
-          $("#recording-level-copy").textContent = inputWasClear ? "声音输入正常" : "声音过小";
-          renderVoiceCue();
-          showToast(inputWasClear ? "录音已保存，可以试听" : "没有录到清晰声音，原录音保持不变");
-        } else {
-          state.cueDiagnostic = "没有收到录音数据，请检查麦克风权限后重试。";
-          renderVoiceCue();
-        }
-      } catch (error) {
-        state.cueDiagnostic = "录音保存失败，请重新录制或导入短音。";
-        renderVoiceCue();
-        showToast(error.message || "录音保存失败");
-      } finally {
-        finishRecordingUi();
-      }
-    });
-    recorder.start();
-    $(".voice-card").classList.add("recording");
-    $("#record-cue").textContent = "完成录音";
-    state.recordingTimer = setTimeout(() => {
-      if (recorder.state === "recording") recorder.stop();
-    }, 6_000);
-  } catch (error) {
-    finishRecordingUi();
-    state.cueDiagnostic = error?.name === "NotAllowedError"
-      ? "麦克风权限未开启。请允许此页面使用麦克风，或导入短音。"
-      : "麦克风启动失败，请检查设备连接或改为导入短音。";
-    renderVoiceCue();
-    showToast(error?.name === "NotAllowedError" ? "未获得麦克风权限" : "麦克风启动失败");
-  }
 }
 
 async function exportLocalBackup() {
@@ -964,10 +1145,9 @@ async function exportLocalBackup() {
 async function restoreLocalBackup(file) {
   const backup = JSON.parse(await file.text());
   const cueBlob = backup.customCue?.dataUrl ? dataUrlToBlob(backup.customCue.dataUrl) : null;
-  if (cueBlob?.size > 3 * 1024 * 1024) throw new RangeError("备份中的点名录音过大");
   store.restoreBackup(backup);
   if (cueBlob) {
-    await saveCueBlob(cueBlob, backup.customCue.name || "备份点名录音");
+    await saveCueBlob(cueBlob, backup.customCue.name || "备份提醒音频");
   } else {
     await audioStore.clearCue();
   }
@@ -982,11 +1162,13 @@ $("#monitor-toggle").addEventListener("click", () => {
   saveSettings({ monitoring });
   if (monitoring) {
     input.start();
+    if (state.settings.cameraPresenceEnabled) applyCameraPresenceSetting(true);
     policy.respond("resume");
     state.sessionStartedAt = Date.now();
     showToast("清醒监控已恢复");
   } else {
     input.stop();
+    applyCameraPresenceSetting(false);
     policy.respond("pause");
     showToast("清醒监控已暂停");
   }
@@ -1010,8 +1192,19 @@ $("#signal-toggle").addEventListener("click", () => {
 });
 
 $("#start-vision-test").addEventListener("click", () => {
-  if (visionLab.running) visionLab.stop("stopped");
-  else visionLab.start();
+  if (visionLab.running) {
+    const wasPresence = visionLab.mode === "presence";
+    visionLab.stop("stopped");
+    if (wasPresence) saveSettings({ cameraPresenceEnabled: false });
+  } else {
+    visionLab.start();
+  }
+});
+$("#camera-presence-enabled").addEventListener("change", (event) => {
+  const enabled = event.currentTarget.checked;
+  saveSettings({ cameraPresenceEnabled: enabled });
+  applyCameraPresenceSetting(enabled);
+  showToast(enabled ? "摄像头在席判断已开启" : "摄像头在席判断已关闭");
 });
 
 $("#detect-ollama").addEventListener("click", () => detectOllama());
@@ -1071,8 +1264,16 @@ $("#import-todoist").addEventListener("click", () => {
 $$('[data-response]').forEach((button) => button.addEventListener("click", () => handleResponse(button.dataset.response)));
 $("#resume-monitoring").addEventListener("click", () => { policy.respond("resume"); renderPolicy(); showToast("已恢复清醒监控"); });
 $("#preview-sound").addEventListener("click", () => playCue(true));
+$("#preview-lines").addEventListener("click", () => {
+  try {
+    const lines = cueLines($("#cue-lines").value);
+    playCue(true, "", { cueLines: lines.join("\n"), nickname: $("#nickname-input").value });
+  } catch (error) {
+    showToast(error.message);
+  }
+});
 $("#cue-audio").addEventListener("play", () => {
-  state.cueDiagnostic = "正在播放当前保存的点名录音。";
+  state.cueDiagnostic = "正在播放当前保存的提醒音。";
   renderVoiceCue();
 });
 $("#cue-audio").addEventListener("ended", () => {
@@ -1081,12 +1282,8 @@ $("#cue-audio").addEventListener("ended", () => {
 });
 $("#cue-audio").addEventListener("error", () => {
   if (!state.cueUrl) return;
-  state.cueDiagnostic = "浏览器无法解码这段录音，请重新录制或换一种音频格式。";
+  state.cueDiagnostic = "应用无法解码这段音频，请换一种音频格式。";
   renderVoiceCue();
-});
-$("#record-cue").addEventListener("click", () => {
-  if (state.recorder?.state === "recording") state.recorder.stop();
-  else startCueRecording();
 });
 $("#import-cue").addEventListener("change", async (event) => {
   const file = event.target.files?.[0];
@@ -1102,7 +1299,9 @@ $("#import-cue").addEventListener("change", async (event) => {
 $("#delete-cue").addEventListener("click", async () => {
   await audioStore.clearCue();
   setCueRecord(null);
-  showToast("已恢复本地双音");
+  state.cueDiagnostic = "";
+  renderVoiceCue();
+  showToast("已恢复点名短句");
 });
 
 $("#task-form").addEventListener("submit", (event) => {
@@ -1133,13 +1332,25 @@ $("#task-project-form").addEventListener("submit", (event) => {
 $("#edit-task-project").addEventListener("input", (event) => renderProjectSuggestions(event.currentTarget.value));
 $("#task-project-cancel").addEventListener("click", () => $("#task-project-dialog").close());
 
+$("#sound-enabled").addEventListener("change", () => {
+  $("#read-question").disabled = !$("#sound-enabled").checked;
+});
 $("#profile-form").addEventListener("submit", (event) => {
   event.preventDefault();
+  let lines;
+  try { lines = cueLines($("#cue-lines").value); }
+  catch (error) { return showToast(error.message); }
+  stopCue();
   saveSettings({
     nickname: $("#nickname-input").value.trim(),
     role: $("#role-select").value,
+    cueLines: lines.join("\n"),
+    readQuestion: $("#read-question").checked,
     soundEnabled: $("#sound-enabled").checked
   });
+  state.cueDiagnostic = "";
+  state.lastDefaultCueIndex = -1;
+  renderVoiceCue();
   showToast("提醒角色已保存");
 });
 
@@ -1164,11 +1375,54 @@ $("#wellness-settings-form").addEventListener("submit", (event) => {
   resetWellnessSchedule();
   showToast("生活提醒已保存");
 });
+$("#desktop-runtime-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const autostartEnabled = $("#autostart-enabled").checked;
+  const next = {
+    overlayEnabled: $("#overlay-enabled").checked,
+    autostartEnabled,
+    closeBehavior: $("#close-behavior").value
+  };
+  try {
+    if (isDesktopRuntime()) {
+      await desktopInvoke("set_autostart", { enabled: autostartEnabled });
+      if (state.desktopInfo) state.desktopInfo.autostartEnabled = autostartEnabled;
+    }
+    saveSettings(next);
+    await applyDesktopRuntimeSettings();
+    showToast("桌面运行方式已保存");
+  } catch (error) {
+    showToast(error?.message || "桌面运行方式保存失败");
+  }
+});
+$("#test-overlay").addEventListener("click", () => {
+  if (!isDesktopRuntime()) return showToast("请在安装版中测试悬浮窗");
+  desktopInvoke("set_overlay_visible", { visible: true })
+    .then(() => updateDesktopOverlay())
+    .catch(() => showToast("悬浮窗打开失败"));
+});
+$("#open-program-path").addEventListener("click", () => desktopInvoke("open_runtime_path", { kind: "program" }).catch(() => showToast("程序目录打开失败")));
+$("#open-data-path").addEventListener("click", () => desktopInvoke("open_runtime_path", { kind: "data" }).catch(() => showToast("数据目录打开失败")));
+$("#launch-uninstaller").addEventListener("click", () => {
+  if (!window.confirm("启动卸载程序并退出醒点？")) return;
+  desktopInvoke("launch_uninstaller").catch((error) => showToast(error?.message || "卸载程序启动失败"));
+});
+$("#close-dialog-cancel").addEventListener("click", () => $("#close-app-dialog").close());
+$("#close-to-tray").addEventListener("click", () => {
+  $("#close-app-dialog").close();
+  desktopInvoke("hide_main").catch(() => showToast("最小化到托盘失败"));
+});
+$("#close-and-exit").addEventListener("click", () => desktopInvoke("exit_app"));
 $("#test-wellness-reminder").addEventListener("click", () => {
   showWellnessReminder($("#sedentary-reminder-enabled").checked ? "sedentary" : "water");
 });
 $("#ack-wellness-reminder").addEventListener("click", () => acknowledgeWellnessReminder());
 
+$("#wake-answer").addEventListener("input", () => {
+  stopCue();
+  state.modelPromptRequest++;
+  if ($("#question-source").textContent.includes("正在获取")) $("#question-source").textContent = "本地模板";
+});
 $("#wake-form").addEventListener("submit", (event) => {
   event.preventDefault();
   const answer = $("#wake-answer").value.trim();
@@ -1185,7 +1439,7 @@ $("#export-local-data").addEventListener("click", () => exportLocalBackup().catc
 $("#import-local-data").addEventListener("change", async (event) => {
   const file = event.target.files?.[0];
   if (!file) return;
-  if (!window.confirm("使用备份覆盖当前本地设置、项目和点名录音？")) return;
+  if (!window.confirm("使用备份覆盖当前本地设置、项目和提醒音频？")) return;
   try {
     await restoreLocalBackup(file);
   } catch {
@@ -1195,7 +1449,7 @@ $("#import-local-data").addEventListener("change", async (event) => {
 });
 
 $("#clear-local-data").addEventListener("click", async () => {
-  if (!window.confirm("清空称呼、设置、任务和点名录音，并重新开始基线校准？")) return;
+  if (!window.confirm("清空称呼、设置、任务和提醒音频，并重新开始基线校准？")) return;
   store.clear();
   await audioStore.clearCue();
   window.location.reload();
@@ -1205,17 +1459,22 @@ input.subscribe((event) => features.add(event));
 if (state.settings.monitoring) input.start();
 else policy.respond("pause");
 
+$("#ollama-endpoint").value = state.settings.ollamaEndpoint;
+$("#ollama-model").value = state.settings.ollamaModel;
+$("#ollama-settings-form").addEventListener("input", () => { connectionAttempt++; });
+selectProvider(state.settings.promptProvider === "ollama" ? "ollama" : "template");
 renderSettings();
 renderTasks();
-renderExtensions();
 renderRhythm();
 renderStatus();
 renderPolicy();
 updateClock();
 renderVoiceCue();
 resetWellnessSchedule();
-audioStore.loadCue().then(setCueRecord).catch(() => showToast("点名录音读取失败"));
+audioStore.loadCue().then(setCueRecord).catch(() => showToast("提醒音频读取失败"));
 if (state.settings.promptProvider === "ollama") setTimeout(() => detectOllama({ silent: true }), 0);
+initializeDesktopRuntime();
+if (state.settings.monitoring && state.settings.cameraPresenceEnabled) setTimeout(() => applyCameraPresenceSetting(true), 0);
 
 setInterval(updateClock, 1_000);
 setInterval(evaluateWindow, 5_000);

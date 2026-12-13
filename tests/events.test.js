@@ -16,3 +16,16 @@ test("input events reject character or key identity fields", () => {
 test("input events reject unsupported event types", () => {
   assert.throws(() => createInputEvent("clipboard", 100), /Unsupported/);
 });
+
+test("desktop aggregate events cannot contain key identities", () => {
+  const event = createInputEvent("input-bucket", 100, {
+    keyCount: 3,
+    mouseCount: 4,
+    mouseDistance: 30,
+    clickCount: 1,
+    scrollCount: 0,
+    idleMs: 20
+  });
+  assert.equal(isPrivacySafeEvent(event), true);
+  assert.throws(() => createInputEvent("input-bucket", 100, { virtualKey: 65 }), /privacy-safe/);
+});

@@ -1,4 +1,5 @@
 import { createInputEvent } from "../core/events.js";
+import { desktopInvoke, isDesktopRuntime } from "./desktop-runtime.js";
 
 export class BrowserInputAdapter {
   constructor(target = window) {
@@ -70,4 +71,68 @@ export class BrowserInputAdapter {
     this.keyDownAt.clear();
     this.lastPointer = null;
   }
+}
+
+export class DesktopInputAdapter {
+  constructor({ intervalMs = 1_000 } = {}) {
+    this.intervalMs = intervalMs;
+    this.subscribers = new Set();
+    this.timer = null;
+    this.inFlight = false;
+    this.isSystemWide = true;
+    this.lastError = "";
+  }
+
+  subscribe(subscriber) {
+    this.subscribers.add(subscriber);
+    return () => this.subscribers.delete(subscriber);
+  }
+
+  emit(event) {
+    for (const subscriber of this.subscribers) subscriber(event);
+  }
+
+  isForeground() {
+    return true;
+  }
+
+  async poll() {
+    if (this.inFlight) return;
+    this.inFlight = true;
+    try {
+      const snapshot = await desktopInvoke("desktop_input_snapshot");
+      this.lastError = snapshot.supported ? "" : snapshot.error || "Windows 后台输入采样未启动";
+      this.emit(createInputEvent("input-bucket", performance.now(), {
+        keyCount: snapshot.keyPresses,
+        mouseCount: snapshot.mouseMoves,
+        mouseDistance: snapshot.mouseDistance,
+        clickCount: snapshot.mouseClicks,
+        scrollCount: snapshot.scrollEvents,
+        idleMs: snapshot.idleMs ?? 0
+      }));
+    } catch (error) {
+      this.lastError = error?.message || "后台输入采样失败";
+    } finally {
+      this.inFlight = false;
+    }
+  }
+
+  start() {
+    if (this.timer) return;
+    desktopInvoke("set_desktop_input_monitoring", { enabled: true }).catch((error) => {
+      this.lastError = error?.message || "后台输入采样启动失败";
+    });
+    this.poll();
+    this.timer = setInterval(() => this.poll(), this.intervalMs);
+  }
+
+  stop() {
+    clearInterval(this.timer);
+    this.timer = null;
+    desktopInvoke("set_desktop_input_monitoring", { enabled: false }).catch(() => {});
+  }
+}
+
+export function createInputAdapter(target = window) {
+  return isDesktopRuntime() ? new DesktopInputAdapter() : new BrowserInputAdapter(target);
 }

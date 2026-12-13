@@ -18,7 +18,14 @@ const types = {
 
 createServer((request, response) => {
   const pathname = decodeURIComponent(new URL(request.url, `http://${request.headers.host}`).pathname);
-  const requested = pathname === "/" ? "/src/index.html" : pathname;
+  const overlayAsset = new Set(["/overlay.css", "/overlay.js"]);
+  const requested = pathname === "/"
+    ? "/src/index.html"
+    : pathname === "/overlay.html"
+      ? "/src/overlay.html"
+      : overlayAsset.has(pathname)
+        ? `/src${pathname}`
+      : pathname;
   const mediaPipePrefix = "/vendor/mediapipe/";
   const mediaPipeRoot = normalize(join(root, "node_modules", "@mediapipe", "tasks-vision"));
   const candidate = requested.startsWith(mediaPipePrefix)

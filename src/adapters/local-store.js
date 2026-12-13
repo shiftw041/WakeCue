@@ -1,4 +1,12 @@
 import { defaultSettings } from "../core/settings.js";
+import { cueLines } from "../core/audio.js";
+
+function persistedSettings(value) {
+  const settings = Object.fromEntries(Object.entries(defaultSettings).map(([key, fallback]) =>
+    [key, typeof value?.[key] === typeof fallback ? value[key] : fallback]));
+  if (settings.promptProvider !== "ollama") settings.promptProvider = "template";
+  return settings;
+}
 
 const SETTINGS_KEY = "wakecue.settings.v1";
 const TASKS_KEY = "wakecue.tasks.v1";
@@ -18,11 +26,13 @@ export class LocalStore {
   }
 
   loadSettings() {
-    return { ...defaultSettings, ...safeParse(this.storage.getItem(SETTINGS_KEY), {}) };
+    const settings = persistedSettings(safeParse(this.storage.getItem(SETTINGS_KEY), {}));
+    try { cueLines(settings.cueLines); } catch { settings.cueLines = ""; }
+    return settings;
   }
 
   saveSettings(settings) {
-    this.storage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+    this.storage.setItem(SETTINGS_KEY, JSON.stringify(persistedSettings(settings)));
   }
 
   loadTasks() {
@@ -66,7 +76,8 @@ export class LocalStore {
     if (!backup.settings || typeof backup.settings !== "object" || !Array.isArray(backup.tasks)) {
       throw new TypeError("Invalid WakeCue backup");
     }
-    const settings = { ...defaultSettings, ...backup.settings };
+    const settings = persistedSettings(backup.settings);
+    cueLines(settings.cueLines);
     const tasks = backup.tasks.filter((task) => task && typeof task.id === "string" && typeof task.title === "string");
     const baseline = backup.baseline ?? { schemaVersion: 1, windows: [] };
     if (baseline.schemaVersion !== 1 || !Array.isArray(baseline.windows)) {

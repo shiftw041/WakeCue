@@ -3,10 +3,14 @@ const ALLOWED_TYPES = new Set([
   "key-hold",
   "mouse-move",
   "mouse-click",
-  "scroll"
+  "scroll",
+  "input-bucket"
 ]);
 
-const ALLOWED_FIELDS = new Set(["type", "timestamp", "duration", "dx", "dy", "distance", "delta"]);
+const ALLOWED_FIELDS = new Set([
+  "type", "timestamp", "duration", "dx", "dy", "distance", "delta",
+  "keyCount", "mouseCount", "mouseDistance", "clickCount", "scrollCount", "idleMs"
+]);
 
 export function createInputEvent(type, timestamp, metrics = {}) {
   if (!ALLOWED_TYPES.has(type)) throw new TypeError(`Unsupported input event: ${type}`);

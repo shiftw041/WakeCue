@@ -44,7 +44,7 @@
         <div class="sidebar-spacer"></div>
         <div class="local-badge">
           <span class="status-dot"></span>
-          <div><strong>数据留在本机</strong><span>原始输入不保存</span></div>
+          <div><strong>本机判断节奏</strong><span>原始输入不保存</span></div>
         </div>
         <div class="profile-mini">
           <div class="avatar" id="profile-avatar">醒</div>
@@ -59,7 +59,7 @@
           <div class="monitor-control">
             <div>
               <span class="monitor-label">清醒监控</span>
-              <span class="monitor-subtitle" id="monitor-subtitle">仅分析本窗口的键鼠节奏</span>
+              <span class="monitor-subtitle" id="monitor-subtitle">正在连接 Windows 后台采样</span>
             </div>
             <button class="toggle active" id="monitor-toggle" role="switch" aria-checked="true" aria-label="清醒监控开关"><span></span></button>
           </div>
@@ -196,7 +196,22 @@
                 <span><input id="water-reminder-enabled" type="checkbox" /><strong>喝水提醒</strong><small>按固定间隔给出轻量提示</small></span>
                 <select id="water-interval"><option value="30">30 分钟</option><option value="45">45 分钟</option><option value="60">60 分钟</option></select>
               </label>
-              <div class="wellness-actions"><p>浏览器 Alpha 仅在页面打开时计时。</p><button class="secondary-button" id="test-wellness-reminder" type="button">测试</button><button class="primary-button" type="submit">保存生活提醒</button></div>
+              <div class="wellness-actions"><p id="wellness-runtime-note">浏览器预览仅在页面打开时计时。</p><button class="secondary-button" id="test-wellness-reminder" type="button">测试</button><button class="primary-button" type="submit">保存生活提醒</button></div>
+            </form>
+          </article>
+          <article class="card desktop-runtime-card" id="desktop-runtime-card">
+            <div class="card-heading"><div><span class="card-kicker">桌面运行</span><h2>托盘、悬浮窗与启动方式</h2></div><span class="integration-badge" id="desktop-runtime-badge">检测中</span></div>
+            <form id="desktop-runtime-form" class="runtime-settings-form">
+              <label class="switch-row"><span><strong>风险悬浮窗</strong><small>常态显示风险指数，可展开近期任务</small></span><input id="overlay-enabled" type="checkbox" /></label>
+              <label class="switch-row"><span><strong>开机自动启动</strong><small>登录 Windows 后在托盘中启动醒点</small></span><input id="autostart-enabled" type="checkbox" /></label>
+              <label class="runtime-select">关闭主窗口时
+                <select id="close-behavior"><option value="ask">每次询问</option><option value="tray">最小化到托盘</option><option value="exit">直接退出</option></select>
+              </label>
+              <div class="runtime-paths">
+                <div><span>程序目录</span><code id="program-path">桌面版启动后显示</code><button class="text-button" id="open-program-path" type="button">打开</button></div>
+                <div><span>数据目录</span><code id="data-path">桌面版启动后显示</code><button class="text-button" id="open-data-path" type="button">打开</button></div>
+              </div>
+              <div class="runtime-actions"><button class="secondary-button" id="test-overlay" type="button">查看悬浮窗</button><button class="text-button" id="launch-uninstaller" type="button" hidden>卸载醒点</button><button class="primary-button" type="submit">保存运行方式</button></div>
             </form>
           </article>
           <article class="card flow-card">
@@ -230,59 +245,72 @@
         </section>
 
         <section class="view" data-view="voice" hidden>
-          <div class="page-heading"><div><p class="eyebrow">只叫给你听</p><h1>称呼、声音与角色</h1><p>第一声提醒保持短促，任务问题保持直接。</p></div></div>
+          <div class="page-heading"><div><p class="eyebrow">个性化提醒</p><h1>称呼、声音与角色</h1><p>点名语音在本机播放。任务提问默认只显示文字。</p></div></div>
           <div class="two-column-page">
             <article class="card settings-card">
               <div class="card-heading"><div><span class="card-kicker">提醒角色</span><h2>怎么叫你</h2></div></div>
               <form id="profile-form" class="stack-form">
                 <label>称呼<input id="nickname-input" maxlength="20" placeholder="你的名字或昵称" /></label>
                 <label>角色<select id="role-select"><option>清醒教练</option><option>温和老师</option><option>直接同伴</option><option>家人式关心</option></select></label>
-                <label class="switch-row"><span><strong>提示音</strong><small>轻提醒开始时播放本地短音</small></span><input id="sound-enabled" type="checkbox" checked /></label>
-                <button class="primary-button" type="submit">保存设置</button>
+                <label class="switch-row"><span><strong>点名声音</strong><small>关闭后仅显示提醒</small></span><input id="sound-enabled" type="checkbox" checked /></label>
+                <label class="switch-row"><span><strong>朗读任务问题</strong><small>未响应并进入任务复位时朗读，可能包含工作内容</small></span><input id="read-question" type="checkbox" /></label>
+                <label>自定义点名短句<textarea id="cue-lines" rows="4" maxlength="600" placeholder="{称呼}，还在吗？&#10;先抬头，看看下一步。"></textarea></label>
+                <small class="cue-help">每行一句，最多 12 句，每句 36 字。{称呼} 会替换成你的昵称。留空使用内置短句。</small>
+                <div class="voice-actions"><button class="primary-button" type="submit">保存设置</button><button class="secondary-button" id="preview-lines" type="button">试听短句</button></div>
               </form>
             </article>
             <article class="card voice-card">
-              <div class="card-heading"><div><span class="card-kicker">点名声音</span><h2 id="voice-cue-title">双音提示</h2></div><span class="alpha-badge">Alpha</span></div>
+              <div class="card-heading"><div><span class="card-kicker">点名声音</span><h2 id="voice-cue-title">随机提示语音</h2></div><span class="alpha-badge">Alpha</span></div>
               <div class="waveform" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
-              <p id="voice-cue-status">当前播放 0.8 秒本地双音，不会生成人声。</p>
+              <p id="voice-cue-status">使用 Windows 本地语音随机播放多组短句。</p>
               <audio id="cue-audio" controls preload="metadata" hidden></audio>
-              <div class="recording-level" id="recording-level-row" hidden>
-                <span>麦克风输入</span><i><b id="recording-level"></b></i><em id="recording-level-copy">等待声音</em>
-              </div>
               <p class="voice-diagnostic" id="voice-cue-diagnostic" aria-live="polite">点击试听检查当前设备的声音输出。</p>
               <div class="voice-actions">
                 <button class="secondary-button" id="preview-sound" type="button">试听</button>
-                <button class="secondary-button" id="record-cue" type="button">录下点名</button>
-                <label class="file-button">导入短音<input id="import-cue" type="file" accept="audio/*" hidden /></label>
-                <button class="text-button" id="delete-cue" type="button" hidden>恢复双音</button>
+                <label class="file-button">导入提醒音<input id="import-cue" type="file" accept="audio/*" hidden /></label>
+                <button class="text-button" id="delete-cue" type="button" hidden>移除音频，恢复短句</button>
               </div>
-              <small class="voice-privacy">直接录音最长 6 秒，导入文件不超过 3 MB。录音保存在本机，保存后立即回读校验。</small>
+              <small class="voice-privacy">导入音频优先于点名短句。支持 MP3、WAV、M4A 和 WebM，最长 10 秒，最大 10 MB。缺少本地中文语音时播放双音。</small>
             </article>
           </div>
         </section>
 
         <section class="view" data-view="privacy" hidden>
-          <div class="page-heading"><div><p class="eyebrow">透明、克制、可删除</p><h1>你的工作内容不属于醒点</h1><p>风险判断只使用事件时间和运动统计。</p></div></div>
+          <div class="page-heading"><div><p class="eyebrow">数据与隐私</p><h1>提醒在本机运行</h1><p>启用云端提问后，任务复位时会向 DeepSeek 发送角色、当前任务标题和下一步。语音和行为数据保留在本机。</p></div></div>
           <div class="privacy-grid">
-            <article class="card privacy-card safe"><span>✓</span><h2>会处理</h2><ul><li>键盘与鼠标事件类型</li><li>事件时间与相对位移</li><li>一分钟内的聚合节奏</li><li>视觉实验中的眨眼聚合值</li><li>你主动添加的近期任务</li></ul></article>
-            <article class="card privacy-card blocked"><span>×</span><h2>不会采集</h2><ul><li>按键字符与输入内容</li><li>屏幕、剪贴板与后台摄像头</li><li>视觉实验的画面与人脸图像</li><li>窗口标题、网址与文件名</li><li>可还原的鼠标轨迹</li></ul></article>
-            <article class="card data-actions-card"><div><span class="card-kicker">本地备份</span><h2>导出与恢复</h2><p>备份包含设置、项目待办、个人节奏基线和自定义点名录音。</p></div><div class="data-action-buttons"><button class="secondary-button" id="export-local-data">导出备份</button><label class="file-button">恢复备份<input id="import-local-data" type="file" accept="application/json,.json" hidden /></label></div></article>
-            <article class="card data-actions-card"><div><span class="card-kicker">本地数据</span><h2>随时清空</h2><p>清空会删除称呼、设置、任务和点名录音，并重新开始基线校准。</p></div><button class="danger-button" id="clear-local-data">清空本地数据</button></article>
+            <article class="card privacy-card safe"><span>✓</span><h2>会处理</h2><ul><li>全局键鼠事件的聚合次数</li><li>事件时间与相对移动总量</li><li>一分钟内的聚合节奏</li><li>可选摄像头的在席状态</li><li>你主动添加的近期任务</li></ul></article>
+            <article class="card privacy-card blocked"><span>×</span><h2>不会保存</h2><ul><li>监控期间的按键字符</li><li>屏幕与剪贴板内容</li><li>摄像头画面与人脸图像</li><li>活动窗口标题与网址</li><li>可还原的鼠标轨迹</li></ul></article>
+            <article class="card data-actions-card"><div><span class="card-kicker">本地备份</span><h2>导出与恢复</h2><p>备份包含设置、项目待办、个人节奏基线和自定义提醒音频。</p></div><div class="data-action-buttons"><button class="secondary-button" id="export-local-data">导出备份</button><label class="file-button">恢复备份<input id="import-local-data" type="file" accept="application/json,.json" hidden /></label></div></article>
+            <article class="card data-actions-card"><div><span class="card-kicker">本地数据</span><h2>随时清空</h2><p>清空会删除称呼、设置、任务和提醒音频，并重新开始基线校准。</p></div><button class="danger-button" id="clear-local-data">清空本地数据</button></article>
           </div>
         </section>
 
         <section class="view" data-view="extensions" hidden>
           <div class="page-heading"><div><p class="eyebrow">能力扩展</p><h1>连接你信任的工具</h1><p>扩展按能力授权，不能读取原始键鼠事件。</p></div></div>
-          <div class="extension-grid" id="extension-grid"></div>
+          <article class="card integration-card question-settings">
+            <div class="card-heading"><div><span class="card-kicker">任务复位</span><h2>提问方式</h2></div><span class="integration-badge ready" id="active-provider">本地模板</span></div>
+            <p>点名始终使用本机声音。进入任务复位后才请求模型，超时或离线时保留本地问题。</p>
+            <form id="chat-settings" class="stack-form compact-form">
+              <label>提问来源<select id="chat-type"><option value="template">本地模板 · 无需 AI</option><option value="ollama">本机 Ollama</option><option value="loopback">本机兼容 API</option><option value="cloud">DeepSeek 云端 API</option></select></label>
+              <div class="chat-fields" id="chat-fields" hidden>
+                <label id="chat-port-row">本机端口<input id="chat-port" type="number" value="11434" min="1" max="65535" /></label>
+                <label>模型名称<input id="chat-model" maxlength="120" autocomplete="off" /></label>
+                <label>API 密钥<input id="chat-key" type="password" autocomplete="off" /></label>
+              </div>
+              <small id="chat-note" class="cue-help"></small>
+              <label class="switch-row" id="chat-consent-row" hidden><span><strong>允许发送当前任务</strong><small>仅向 DeepSeek 发送角色、当前任务标题和下一步。调用可能产生费用。</small></span><input type="checkbox" id="chat-consent" /></label>
+              <div class="integration-actions"><button class="primary-button" id="apply-chat">使用本地模板</button><button class="secondary-button" id="stop-chat" type="button" hidden>断开并使用本地模板</button></div>
+            </form>
+            <p id="chat-status" class="integration-status" role="status"></p>
+          </article>
           <div class="integration-grid">
-            <article class="card integration-card">
+            <article class="card integration-card" id="ollama-card" hidden>
               <div class="card-heading"><div><span class="card-kicker">本地模型</span><h2>Ollama 任务提问</h2></div><span class="integration-badge" id="ollama-badge">待检测</span></div>
               <p>提醒先显示本地模板；模型连接成功后生成更贴近当前任务的问题。</p>
               <form id="ollama-settings-form" class="stack-form compact-form">
                 <label>服务地址<input id="ollama-endpoint" type="url" inputmode="url" required /></label>
                 <label>模型<input id="ollama-model" list="ollama-model-options" required /><datalist id="ollama-model-options"></datalist></label>
-                <label class="switch-row"><span><strong>启用模型提问</strong><small>服务异常时自动使用本地模板</small></span><input id="ollama-enabled" type="checkbox" /></label>
-                <div class="integration-actions"><button class="secondary-button" id="detect-ollama" type="button">检测服务</button><button class="primary-button" type="submit">保存并测试问题</button></div>
+                <div class="integration-actions"><button class="secondary-button" id="detect-ollama" type="button">检测服务</button><button class="primary-button" type="submit">测试并启用 Ollama</button></div>
               </form>
               <p class="integration-status" id="ollama-status" aria-live="polite">尚未检测本机服务。</p>
               <blockquote id="ollama-test-result" hidden></blockquote>
@@ -304,8 +332,9 @@
             </article>
           </div>
           <article class="card vision-lab-card">
-            <div class="card-heading"><div><span class="card-kicker">本机算力实验</span><h2>眨眼聚合特征 · 30 秒</h2></div><span class="alpha-badge">实验</span></div>
-            <p>仅在你点击后开启摄像头，以 320 × 240、每秒 3 次提取人脸存在与左右眼闭合系数。画面不保存，结果不参与提醒。</p>
+            <div class="card-heading"><div><span class="card-kicker">可选在席信号</span><h2>摄像头在席判断</h2></div><span class="alpha-badge">实验</span></div>
+            <p>开启后以低频方式判断屏幕前是否有人，用于区分离座与低输入。画面和人脸图像不保存。</p>
+            <label class="switch-row vision-presence-switch"><span><strong>启用摄像头在席判断</strong><small>摄像头会持续工作并点亮设备指示灯，可随时关闭</small></span><input id="camera-presence-enabled" type="checkbox" /></label>
             <div class="vision-lab-body">
               <video id="vision-preview" muted playsinline></video>
               <div class="vision-metrics">
@@ -315,7 +344,7 @@
                 <div><span>主线程占用估算</span><strong id="vision-load">--</strong></div>
               </div>
             </div>
-            <div class="vision-actions"><p id="vision-status" aria-live="polite">测试完成后会给出当前设备的适配建议。</p><button class="primary-button" id="start-vision-test" type="button">开始 30 秒测试</button></div>
+            <div class="vision-actions"><p id="vision-status" aria-live="polite">先运行 30 秒测试，再决定是否长期启用。</p><button class="primary-button" id="start-vision-test" type="button">开始 30 秒测试</button></div>
           </article>
         </section>
       </main>
@@ -328,6 +357,11 @@
         <div class="project-suggestion-area"><span id="project-suggestion-note">选择已有项目</span><div class="project-suggestions" id="task-project-suggestions"></div></div>
         <div class="dialog-actions"><button class="secondary-button" id="task-project-cancel" type="button">取消</button><button class="primary-button" type="submit">保存分类</button></div>
       </form>
+    </dialog>
+
+    <dialog class="task-project-dialog close-app-dialog" id="close-app-dialog">
+      <div><span class="card-kicker">关闭醒点</span><h2>保留后台监控吗？</h2><p>最小化到托盘后，后台采样、悬浮窗和提醒会继续工作。</p></div>
+      <div class="dialog-actions close-dialog-actions"><button class="secondary-button" id="close-dialog-cancel" type="button">取消</button><button class="secondary-button" id="close-to-tray" type="button">最小化到托盘</button><button class="danger-button" id="close-and-exit" type="button">退出醒点</button></div>
     </dialog>
 
     <div class="state-banner" id="state-banner" hidden>
@@ -358,7 +392,7 @@
     <div class="escalation-backdrop" id="escalation" hidden>
       <section class="escalation-card" role="dialog" aria-modal="true" aria-labelledby="escalation-title">
         <div class="wake-mark"><span></span><i></i></div>
-        <p class="eyebrow">把思路拉回来</p>
+        <p class="eyebrow" id="question-source">本地模板</p>
         <h2 id="escalation-title">回到手头这件事。</h2>
         <p class="wake-question" id="wake-question">接下来两分钟，你准备先完成哪一个具体动作？</p>
         <form id="wake-form">

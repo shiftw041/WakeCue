@@ -90,7 +90,7 @@ export class InterventionPolicy {
     this.tick(now);
     if (!force && this.state !== PolicyState.MONITORING) return this.snapshot(now);
     if (!force && !this.canAlert(now)) return this.snapshot(now);
-    this.alertHistory.push(now);
+    if (reason !== "manual") this.alertHistory.push(now);
     this.elevatedWindows = 0;
     return this.transition(PolicyState.NUDGE, now, { until: now + this.config.nudgeTimeoutMs, reason });
   }

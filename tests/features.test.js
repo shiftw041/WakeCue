@@ -32,3 +32,24 @@ test("feature window prunes expired events", () => {
   assert.equal(window.snapshot(200).eventCount, 0);
   assert.equal(window.snapshot(200).idleMs, 190);
 });
+
+test("feature window consumes privacy-safe Windows aggregate buckets", () => {
+  const window = new FeatureWindow({ windowMs: 60_000, minimumEvents: 4 });
+  window.add(createInputEvent("input-bucket", 10_000, {
+    keyCount: 8,
+    mouseCount: 12,
+    mouseDistance: 340,
+    clickCount: 2,
+    scrollCount: 1,
+    idleMs: 250
+  }));
+  const snapshot = window.snapshot(10_000);
+  assert.equal(snapshot.eventCount, 23);
+  assert.equal(snapshot.keyRate, 8);
+  assert.equal(snapshot.mouseRate, 12);
+  assert.equal(snapshot.mouseDistance, 340);
+  assert.equal(snapshot.clickRate, 2);
+  assert.equal(snapshot.scrollRate, 1);
+  assert.equal(snapshot.idleMs, 250);
+  assert.equal(snapshot.sufficientData, true);
+});

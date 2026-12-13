@@ -33,9 +33,16 @@ export class VisionLab {
     this.wasBlinking = false;
   }
 
-  async start(durationMs = DEFAULT_DURATION_MS) {
+  async start(durationMs = DEFAULT_DURATION_MS, { sampleIntervalMs = SAMPLE_INTERVAL_MS, mode = "test" } = {}) {
     if (this.running) return;
     this.running = true;
+    this.mode = mode;
+    this.sampleIntervalMs = Math.max(333, sampleIntervalMs);
+    this.inferenceTimes = [];
+    this.faceSamples = 0;
+    this.sampleCount = 0;
+    this.blinkCount = 0;
+    this.wasBlinking = false;
     this.onUpdate({ phase: "loading" });
 
     try {
@@ -59,6 +66,9 @@ export class VisionLab {
         return;
       }
       this.stream = stream;
+      this.video.srcObject = stream;
+      await this.video.play();
+      this.onUpdate({ phase: "preview" });
       this.onUpdate({ phase: "initializing" });
 
       const vision = await withTimeout(FilesetResolver.forVisionTasks("/vendor/mediapipe/wasm"), 20_000, "model-timeout");
@@ -76,17 +86,21 @@ export class VisionLab {
         outputFacialTransformationMatrixes: false
       }), 30_000, "model-timeout");
 
-      this.video.srcObject = stream;
-      await this.video.play();
       this.startedAt = performance.now();
       this.durationMs = durationMs;
-      this.onUpdate({ phase: "running", remainingSeconds: Math.ceil(durationMs / 1000) });
+      this.onUpdate({ phase: "running", remainingSeconds: Number.isFinite(durationMs) ? Math.ceil(durationMs / 1000) : null });
       this.scheduleNext(0);
     } catch (error) {
       const reason = error?.name === "NotAllowedError"
         ? "permission"
+        : error?.name === "NotFoundError"
+          ? "device-missing"
+          : error?.name === "NotReadableError"
+            ? "device-busy"
         : error?.code === "permission-timeout"
           ? "permission-timeout"
+          : error?.code === "runtime-timeout"
+            ? "runtime-timeout"
           : error?.code === "model-timeout"
             ? "model-timeout"
             : "unavailable";
@@ -94,7 +108,7 @@ export class VisionLab {
     }
   }
 
-  scheduleNext(delay = SAMPLE_INTERVAL_MS) {
+  scheduleNext(delay = this.sampleIntervalMs || SAMPLE_INTERVAL_MS) {
     clearTimeout(this.timer);
     this.timer = setTimeout(() => this.sample(), delay);
   }
@@ -106,7 +120,7 @@ export class VisionLab {
     }
 
     const now = performance.now();
-    if (now - this.startedAt >= this.durationMs) {
+    if (Number.isFinite(this.durationMs) && now - this.startedAt >= this.durationMs) {
       this.stop("complete");
       return;
     }
@@ -136,9 +150,11 @@ export class VisionLab {
       inferenceMs,
       averageInferenceMs,
       estimatedMainThreadShare: Math.min(100, averageInferenceMs / SAMPLE_INTERVAL_MS * 100),
-      remainingSeconds: Math.max(0, Math.ceil((this.durationMs - (now - this.startedAt)) / 1000))
+      remainingSeconds: Number.isFinite(this.durationMs)
+        ? Math.max(0, Math.ceil((this.durationMs - (now - this.startedAt)) / 1000))
+        : null
     });
-    this.scheduleNext(Math.max(0, SAMPLE_INTERVAL_MS - inferenceMs));
+    this.scheduleNext(Math.max(0, this.sampleIntervalMs - inferenceMs));
   }
 
   stop(reason = "stopped") {
@@ -147,8 +163,8 @@ export class VisionLab {
     this.running = false;
     this.stream?.getTracks().forEach((track) => track.stop());
     this.stream = null;
-    this.video.pause();
-    this.video.srcObject = null;
+    this.video?.pause();
+    if (this.video) this.video.srcObject = null;
     this.landmarker?.close();
     this.landmarker = null;
 
@@ -157,6 +173,7 @@ export class VisionLab {
       : 0;
     const summary = {
       reason,
+      mode: this.mode,
       sampleCount: this.sampleCount,
       facePresenceRatio: this.sampleCount ? this.faceSamples / this.sampleCount : 0,
       blinkCount: this.blinkCount,

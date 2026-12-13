@@ -44,7 +44,7 @@ export class AudioStore {
     return requestResult(transaction.objectStore(STORE_NAME).get(CUE_ID));
   }
 
-  async saveCue(blob, name = "我的点名录音") {
+  async saveCue(blob, name = "我的提醒音") {
     if (!(blob instanceof Blob) || !blob.type.startsWith("audio/")) {
       throw new TypeError("Cue must be an audio blob");
     }

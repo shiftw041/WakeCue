@@ -1,6 +1,6 @@
 [package]
 name = "wakecue"
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.5"
 description = "A local-first alertness companion for focused computer work."
 authors = ["WakeCue contributors"]
 license = "Apache-2.0"
@@ -17,4 +17,19 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 serde = { version = "1", features = ["derive"] }
-tauri = { version = "2", features = [] }
+serde_json = "1"
+tauri = { version = "2", features = ["tray-icon"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.61", features = [
+  "Media_SpeechSynthesis",
+  "Media_Core",
+  "Storage_Streams",
+  "Win32_Foundation",
+  "Win32_System_LibraryLoader",
+  "Win32_System_SystemInformation",
+  "Win32_UI_Input",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_WindowsAndMessaging"
+] }
+winreg = "0.55"

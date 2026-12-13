@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "WakeCue main window capability",
-  "windows": ["main"],
+  "description": "WakeCue desktop windows capability",
+  "windows": ["main", "overlay"],
   "permissions": ["core:default"]
 }

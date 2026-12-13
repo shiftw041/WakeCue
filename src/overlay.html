@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>醒点悬浮窗</title>
+    <link rel="stylesheet" href="./overlay.css" />
+  </head>
+  <body>
+    <main class="overlay" id="overlay-root" data-mode="idle">
+      <button class="compact" id="compact-trigger" type="button" aria-label="展开近期任务">
+        <span class="risk-orb"><strong id="overlay-risk">--</strong><small>风险</small></span>
+        <span class="hover-status"><strong id="overlay-status">正在监控</strong><small id="overlay-source">Windows 后台采样</small></span>
+        <span class="expand-mark" aria-hidden="true">›</span>
+      </button>
+
+      <section class="panel" id="overlay-panel">
+        <header data-tauri-drag-region>
+          <div data-tauri-drag-region><strong id="overlay-current-task">暂无当前任务</strong><span id="overlay-task-count">0 项待办</span></div>
+          <button id="open-main" type="button" aria-label="打开醒点">打开</button>
+          <button id="collapse-overlay" type="button" aria-label="收起悬浮窗">×</button>
+        </header>
+        <section class="alert" id="overlay-alert" hidden>
+          <strong id="overlay-alert-copy">在吗？</strong>
+          <div><button data-response="continue">我还在</button><button data-response="rest">去休息</button><button data-response="dnd">免打扰</button></div>
+        </section>
+        <section class="tasks" id="overlay-tasks"><ul id="overlay-task-list"></ul></section>
+        <p class="empty" id="overlay-empty" hidden>近期没有未完成事项</p>
+      </section>
+    </main>
+    <script type="module" src="./overlay.js"></script>
+  </body>
+</html>
